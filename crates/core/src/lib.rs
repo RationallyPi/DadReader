@@ -1,0 +1,22 @@
+//! DadReader's engine: import PDFs into a local library and search every page.
+//!
+//! SQLite holds the truth (documents and their page text). The Tantivy index is
+//! derived from it and can be thrown away and rebuilt at any time.
+
+mod error;
+mod import;
+mod index;
+mod library;
+mod pdf;
+mod query;
+mod store;
+mod text;
+mod worker;
+
+pub use error::{Error, Result};
+pub use import::{Failure, ImportOptions, ImportReport, Progress};
+pub use library::{DocResult, Library, SearchResults, Stats};
+pub use pdf::PdfError;
+pub use query::{Atom, Query};
+pub use text::Snippet;
+pub use worker::{WorkerCommand, serve_pdf_worker};

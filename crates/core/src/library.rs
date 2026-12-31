@@ -1,0 +1,163 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use crate::import::{self, ImportOptions, ImportReport, Progress};
+use crate::index::{self, DocHit, PageIndex};
+use crate::store::Store;
+use crate::text::{self, Snippet};
+use crate::{Error, Query, Result, store};
+
+/// A folder holding the PDFs, the database and the search index.
+pub struct Library {
+    root: PathBuf,
+    store: Mutex<Store>,
+    index: PageIndex,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DocResult {
+    pub id: i64,
+    pub name: String,
+    pub folder: String,
+    pub page_count: i64,
+    pub score: f32,
+    /// Matching pages, numbered from 1.
+    pub pages: Vec<i64>,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct SearchResults {
+    /// Documents where one page matches the whole search, best first.
+    pub same_page: Vec<DocResult>,
+    /// Documents that contain everything searched for, but never on one page.
+    pub across_pages: Vec<DocResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Stats {
+    pub documents: i64,
+    pub pages: i64,
+    pub blank_pages: i64,
+    pub documents_without_text: i64,
+}
+
+impl Library {
+    /// Opens the library in `root`, creating it if needed.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("files")).map_err(Error::io(&root))?;
+        let store = Store::open(&root.join("library.db"))?;
+        let index_dir = root.join(format!("index-v{}", index::VERSION));
+        if !index_dir.join("meta.json").exists() {
+            store.mark_all_unindexed()?;
+        }
+        let library = Self {
+            index: PageIndex::open(&index_dir)?,
+            store: Mutex::new(store),
+            root,
+        };
+        library.index_leftovers()?;
+        Ok(library)
+    }
+
+    /// Finish what an interrupted import or a missing index left undone.
+    fn index_leftovers(&self) -> Result<()> {
+        let mut store = self.store();
+        let ids = store.unindexed()?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut writer = self.index.writer()?;
+        for id in &ids {
+            writer.put(*id, &store.doc_pages(*id)?)?;
+        }
+        writer.commit()?;
+        let tx = store.conn.transaction()?;
+        store::mark_indexed(&tx, &ids)?;
+        tx.commit()?;
+        writer.finish()?;
+        self.index.refresh()
+    }
+
+    pub fn import(
+        &self,
+        paths: &[PathBuf],
+        options: &ImportOptions,
+        progress: impl FnMut(Progress),
+    ) -> Result<ImportReport> {
+        import::run(self, paths, options, progress)
+    }
+
+    pub fn search(&self, query: &Query) -> Result<SearchResults> {
+        let hits = self.index.search(query)?;
+        Ok(SearchResults {
+            same_page: self.describe(hits.same_page)?,
+            across_pages: self.describe(hits.across_pages)?,
+        })
+    }
+
+    fn describe(&self, hits: Vec<DocHit>) -> Result<Vec<DocResult>> {
+        let store = self.store();
+        let mut out = Vec::with_capacity(hits.len());
+        for hit in hits {
+            if let Some(doc) = store.doc(hit.doc)? {
+                out.push(DocResult {
+                    id: hit.doc,
+                    name: doc.name,
+                    folder: doc.folder,
+                    page_count: doc.pages,
+                    score: hit.score,
+                    pages: hit.pages,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The best extract of one page for this search.
+    pub fn snippet(&self, doc: i64, page: i64, query: &Query) -> Result<Snippet> {
+        let page = self.store().page_text(doc, page)?.unwrap_or_default();
+        Ok(text::snippet(&page, query))
+    }
+
+    pub fn page_text(&self, doc: i64, page: i64) -> Result<Option<String>> {
+        self.store().page_text(doc, page)
+    }
+
+    pub fn stats(&self) -> Result<Stats> {
+        Ok(self.store().conn.query_row(
+            "SELECT count(*), coalesce(sum(pages), 0), coalesce(sum(blank_pages), 0),
+                    count(*) FILTER (WHERE blank_pages = pages) FROM docs",
+            [],
+            |r| {
+                Ok(Stats {
+                    documents: r.get(0)?,
+                    pages: r.get(1)?,
+                    blank_pages: r.get(2)?,
+                    documents_without_text: r.get(3)?,
+                })
+            },
+        )?)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn files_dir(&self) -> PathBuf {
+        self.root.join("files")
+    }
+
+    pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn index(&self) -> &PageIndex {
+        &self.index
+    }
+
+    pub(crate) fn refresh(&self) -> Result<()> {
+        self.index.refresh()
+    }
+}

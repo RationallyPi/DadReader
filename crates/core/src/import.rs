@@ -1,0 +1,394 @@
+//! Bringing PDFs into the library.
+//!
+//! Worker threads read files; the calling thread alone writes to the database
+//! and index. Work is saved every few seconds, so a crash or quit loses little
+//! and importing the same folder again carries on where it stopped.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use walkdir::WalkDir;
+
+use crate::index::Writer;
+use crate::library::Library;
+use crate::store::{self, NewDoc, Source};
+use crate::worker::{PdfReader, WorkerCommand};
+use crate::{Result, text};
+
+const SAVE_EVERY: Duration = Duration::from_secs(4);
+
+#[derive(Default)]
+pub struct ImportOptions<'a> {
+    /// Worker threads; 0 picks a number that leaves the computer usable.
+    pub threads: usize,
+    /// Reads PDFs in separate processes: much faster, and safe from crashes.
+    pub worker: Option<WorkerCommand>,
+    /// Set to true to stop. Finished documents are kept.
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Failure {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct ImportReport {
+    pub added: usize,
+    pub pages: usize,
+    /// Same contents as a document already in the library.
+    pub duplicates: usize,
+    /// Imported before from this same place, and unchanged since.
+    pub unchanged: usize,
+    pub failed: Vec<Failure>,
+    /// Pages without readable text, which are probably scans.
+    pub blank_pages: usize,
+    pub cancelled: bool,
+}
+
+struct Job {
+    path: PathBuf,
+    folder: String,
+}
+
+enum Outcome {
+    Added(NewDoc),
+    Duplicate(Source),
+    Unchanged,
+    Failed(Failure),
+}
+
+pub(crate) fn run(
+    library: &Library,
+    paths: &[PathBuf],
+    options: &ImportOptions,
+    mut progress: impl FnMut(Progress),
+) -> Result<ImportReport> {
+    let mut report = ImportReport::default();
+    let jobs = find_pdfs(paths, library.root(), &mut report.failed);
+    let total = jobs.len() + report.failed.len();
+    let mut done = report.failed.len();
+    progress(Progress { done, total });
+
+    let (known_sources, known_hashes) = {
+        let store = library.store();
+        (store.sources()?, store.hashes()?.into_iter().collect())
+    };
+    let context = Workers {
+        files: library.files_dir(),
+        sources: known_sources,
+        hashes: Mutex::new(known_hashes),
+    };
+    let stop = AtomicBool::new(false);
+    let stopping = || {
+        stop.load(Ordering::Relaxed) || options.cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+    };
+    let threads = match options.threads {
+        0 => std::thread::available_parallelism().map_or(2, |n| (n.get() * 3 / 4).max(1)),
+        n => n,
+    };
+
+    let mut batch = Batch::new(library)?;
+    for failure in &report.failed {
+        batch.failures.push(failure.clone());
+    }
+
+    std::thread::scope(|scope| -> Result<()> {
+        let (job_tx, job_rx) = crossbeam_channel::unbounded::<Job>();
+        // Bounded, so fast readers wait for the writer instead of filling memory.
+        let (out_tx, out_rx) = crossbeam_channel::bounded::<Outcome>(threads * 2);
+        for job in jobs {
+            let _ = job_tx.send(job);
+        }
+        drop(job_tx);
+        for _ in 0..threads {
+            let (job_rx, out_tx) = (job_rx.clone(), out_tx.clone());
+            let (context, stopping) = (&context, &stopping);
+            let mut reader = PdfReader::new(options.worker.clone());
+            scope.spawn(move || {
+                for job in job_rx {
+                    if stopping() || out_tx.send(context.process(job, &mut reader)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(out_tx);
+
+        let result = (|| {
+            for outcome in &out_rx {
+                match outcome {
+                    Outcome::Added(doc) => {
+                        report.added += 1;
+                        report.pages += doc.pages.len();
+                        report.blank_pages +=
+                            doc.pages.iter().filter(|p| store::is_blank(p)).count();
+                        batch.docs.push(doc);
+                    }
+                    Outcome::Duplicate(source) => {
+                        report.duplicates += 1;
+                        batch.sources.push(source);
+                    }
+                    Outcome::Unchanged => report.unchanged += 1,
+                    Outcome::Failed(failure) => {
+                        batch.failures.push(failure.clone());
+                        report.failed.push(failure);
+                    }
+                }
+                done += 1;
+                progress(Progress { done, total });
+                batch.save_if_due()?;
+            }
+            batch.save()
+        })();
+        // On an error, release workers blocked on a full channel before the scope joins them.
+        stop.store(result.is_err(), Ordering::Relaxed);
+        drop(out_rx);
+        result
+    })?;
+
+    batch.writer.finish()?;
+    library.refresh()?;
+    report.cancelled = done < total;
+    Ok(report)
+}
+
+/// Finished work waiting to be saved together.
+struct Batch<'a> {
+    library: &'a Library,
+    writer: Writer,
+    docs: Vec<NewDoc>,
+    sources: Vec<Source>,
+    failures: Vec<Failure>,
+    pages_waiting: usize,
+    saved: Instant,
+}
+
+impl<'a> Batch<'a> {
+    fn new(library: &'a Library) -> Result<Self> {
+        Ok(Self {
+            library,
+            writer: library.index().writer()?,
+            docs: vec![],
+            sources: vec![],
+            failures: vec![],
+            pages_waiting: 0,
+            saved: Instant::now(),
+        })
+    }
+
+    fn save_if_due(&mut self) -> Result<()> {
+        self.pages_waiting = self.docs.iter().map(|d| d.pages.len()).sum();
+        if self.saved.elapsed() >= SAVE_EVERY || self.pages_waiting >= 20_000 {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Database first, then index, then note that they agree. If we die in
+    /// between, the documents are still marked as unindexed and get redone.
+    fn save(&mut self) -> Result<()> {
+        let mut store = self.library.store();
+        let tx = store.conn.transaction()?;
+        let mut ids = Vec::with_capacity(self.docs.len());
+        for doc in &self.docs {
+            ids.push(store::insert_doc(&tx, doc)?);
+        }
+        for source in &self.sources {
+            store::insert_source(&tx, source)?;
+        }
+        for failure in &self.failures {
+            store::insert_failure(&tx, &failure.path, &failure.reason)?;
+        }
+        tx.commit()?;
+        drop(store); // Searches can run while the index is being written.
+
+        if !ids.is_empty() {
+            for (id, doc) in ids.iter().zip(&self.docs) {
+                self.writer.put(*id, &doc.pages)?;
+            }
+            self.writer.commit()?;
+            let mut store = self.library.store();
+            let tx = store.conn.transaction()?;
+            store::mark_indexed(&tx, &ids)?;
+            tx.commit()?;
+            drop(store);
+            self.library.refresh()?;
+        }
+        self.docs.clear();
+        self.sources.clear();
+        self.failures.clear();
+        self.saved = Instant::now();
+        Ok(())
+    }
+}
+
+struct Workers {
+    files: PathBuf,
+    sources: HashMap<String, Source>,
+    hashes: Mutex<HashSet<String>>,
+}
+
+impl Workers {
+    fn process(&self, job: Job, reader: &mut PdfReader) -> Outcome {
+        let path = job.path.to_string_lossy().into_owned();
+        let failed = |reason: String| {
+            Outcome::Failed(Failure {
+                path: path.clone(),
+                reason,
+            })
+        };
+        match catch_unwind(AssertUnwindSafe(|| self.read(&job, &path, reader))) {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(reason)) => failed(reason),
+            Err(_) => failed("the PDF reader crashed on this file".into()),
+        }
+    }
+
+    fn read(&self, job: &Job, path: &str, reader: &mut PdfReader) -> Result<Outcome, String> {
+        let meta = fs::metadata(&job.path).map_err(|e| e.to_string())?;
+        let size = meta.len() as i64;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        let known = |hash: &str| self.hashes.lock().unwrap().contains(hash);
+        if let Some(s) = self.sources.get(path)
+            && (s.size, s.modified) == (size, modified)
+            && known(&s.hash)
+        {
+            return Ok(Outcome::Unchanged);
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        fs::File::open(&job.path)
+            .and_then(|f| hasher.update_reader(f).map(|_| ()))
+            .map_err(|e| e.to_string())?;
+        let hash = hasher.finalize().to_hex().to_string();
+        let source = Source {
+            path: path.to_string(),
+            size,
+            modified,
+            hash: hash.clone(),
+        };
+        // Claim the contents, so two copies in one import are read only once.
+        if !self.hashes.lock().unwrap().insert(hash.clone()) {
+            return Ok(Outcome::Duplicate(source));
+        }
+        let pages = reader
+            .extract(&job.path)
+            .and_then(|pages| {
+                self.keep_copy(&job.path, &hash)
+                    .map_err(|e| format!("could not copy into the library: {e}"))?;
+                Ok(text::clean_pages(pages))
+            })
+            .inspect_err(|_| {
+                self.hashes.lock().unwrap().remove(&hash);
+            })?;
+        let name = job.path.file_stem().map_or_else(
+            || "Untitled".into(),
+            |s| s.to_string_lossy().trim().to_string(),
+        );
+        Ok(Outcome::Added(NewDoc {
+            source,
+            name,
+            folder: job.folder.clone(),
+            pages,
+        }))
+    }
+
+    /// Copy under a temporary name first, so a half-written file never looks finished.
+    fn keep_copy(&self, from: &Path, hash: &str) -> std::io::Result<()> {
+        let to = stored_path(&self.files, hash);
+        if to.exists() {
+            return Ok(());
+        }
+        fs::create_dir_all(to.parent().expect("stored files have a folder"))?;
+        let partial = to.with_extension("partial");
+        fs::copy(from, &partial)?;
+        fs::rename(&partial, &to)
+    }
+}
+
+pub(crate) fn stored_path(files: &Path, hash: &str) -> PathBuf {
+    files.join(&hash[..2]).join(format!("{hash}.pdf"))
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// Every PDF under `paths`, each with its folder relative to what the user picked.
+fn find_pdfs(paths: &[PathBuf], library: &Path, failed: &mut Vec<Failure>) -> Vec<Job> {
+    let library = library.canonicalize().unwrap_or_else(|_| library.into());
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::new();
+    let mut fail = |path: &Path, reason: String| {
+        failed.push(Failure {
+            path: path.to_string_lossy().into_owned(),
+            reason,
+        })
+    };
+    for picked in paths {
+        let root = match picked.canonicalize() {
+            Ok(root) => root,
+            Err(e) => {
+                fail(picked, e.to_string());
+                continue;
+            }
+        };
+        if root.is_file() && !is_pdf(&root) {
+            fail(picked, "not a PDF".into());
+            continue;
+        }
+        let base = if root.is_file() {
+            root.parent()
+        } else {
+            root.parent().or(Some(&root))
+        };
+        let base = base.unwrap_or(&root).to_path_buf();
+        let walk = WalkDir::new(&root)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|e| {
+                // Skips ".DS_Store"-style clutter, including the "._paper.pdf" stubs Macs leave on USB drives.
+                e.depth() == 0
+                    || (!e.file_name().to_string_lossy().starts_with('.') && e.path() != library)
+            });
+        for entry in walk {
+            match entry {
+                Ok(e) if e.file_type().is_file() && is_pdf(e.path()) => {
+                    let path = e.into_path();
+                    let folder = path
+                        .parent()
+                        .and_then(|p| p.strip_prefix(&base).ok())
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    if seen.insert(path.clone()) {
+                        jobs.push(Job { path, folder });
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let path = e.path().unwrap_or(&root).to_path_buf();
+                    fail(&path, e.to_string());
+                }
+            }
+        }
+    }
+    jobs
+}

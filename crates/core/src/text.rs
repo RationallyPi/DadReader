@@ -1,0 +1,479 @@
+//! Text clean-up, word splitting and snippets.
+//!
+//! Indexing, querying and highlighting all use the analyzers defined here, so a
+//! page that matches a search can always show why it matched.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use tantivy::tokenizer::{
+    AsciiFoldingFilter, Language, LowerCaser, RemoveLongFilter, SimpleTokenizer, Stemmer,
+    TextAnalyzer, Token, TokenFilter, TokenStream, Tokenizer,
+};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::compose;
+
+use crate::query::{Atom, Query};
+
+const SOFT_HYPHEN: char = '\u{ad}';
+const MAX_WORD_BYTES: usize = 80;
+
+/// Lowercased, accent-free words, as written.
+pub fn exact_analyzer() -> TextAnalyzer {
+    TextAnalyzer::builder(SimpleTokenizer::default())
+        .filter(RemoveLongFilter::limit(MAX_WORD_BYTES))
+        .filter(LowerCaser)
+        .filter(AsciiFoldingFilter)
+        .build()
+}
+
+/// Same words reduced to their stem, so "farmer" finds "farmers".
+pub fn stem_analyzer() -> TextAnalyzer {
+    TextAnalyzer::builder(SimpleTokenizer::default())
+        .filter(RemoveLongFilter::limit(MAX_WORD_BYTES))
+        .filter(LowerCaser)
+        .filter(AsciiFoldingFilter)
+        .filter(FamilyFilter)
+        .filter(Stemmer::new(Language::English))
+        .build()
+}
+
+/// Word families the English stemmer gets wrong, as (beginning, stem to use).
+///
+/// It cuts "fertilizer" and "fertility" both to "fertil", so each family that
+/// must stay apart gets its own stem. The digit keeps the stemmer from cutting
+/// further. British spellings share a stem with American ones.
+/// Changing this list requires a new `index::VERSION`.
+const FAMILIES: &[(&str, &str)] = &[
+    ("authorit", "authority0"),
+    ("behaviour", "behavior"),
+    ("colour", "color"),
+    ("conservativ", "conservative0"),
+    ("experienc", "experience0"),
+    ("experiment", "experiment0"),
+    ("favour", "favor"),
+    ("fertilis", "fertilize0"),
+    ("fertiliz", "fertilize0"),
+    ("importan", "important0"),
+    ("labour", "labor"),
+    ("neighbour", "neighbor"),
+    ("organic", "organic0"),
+    ("organism", "organism0"),
+    ("organis", "organize0"),
+    ("organiz", "organize0"),
+    ("positiv", "positive0"),
+    ("publication", "publication0"),
+    ("several", "several0"),
+    ("vegetab", "vegetable0"),
+    ("vegetati", "vegetation0"),
+];
+
+#[derive(Clone)]
+struct FamilyFilter;
+
+impl TokenFilter for FamilyFilter {
+    type Tokenizer<T: Tokenizer> = Families<T>;
+
+    fn transform<T: Tokenizer>(self, inner: T) -> Families<T> {
+        Families(inner)
+    }
+}
+
+#[derive(Clone)]
+struct Families<T>(T);
+
+impl<T: Tokenizer> Tokenizer for Families<T> {
+    type TokenStream<'a> = FamilyStream<T::TokenStream<'a>>;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
+        FamilyStream(self.0.token_stream(text))
+    }
+}
+
+struct FamilyStream<S>(S);
+
+impl<S: TokenStream> TokenStream for FamilyStream<S> {
+    fn advance(&mut self) -> bool {
+        if !self.0.advance() {
+            return false;
+        }
+        let word = &mut self.0.token_mut().text;
+        if let Some((start, stem)) = FAMILIES.iter().find(|(s, _)| word.starts_with(s)) {
+            if stem.ends_with('0') {
+                word.clear();
+                word.push_str(stem);
+            } else {
+                // Respelled only: the usual stemming still applies to the ending.
+                word.replace_range(..start.len(), stem);
+            }
+        }
+        true
+    }
+
+    fn token(&self) -> &Token {
+        self.0.token()
+    }
+
+    fn token_mut(&mut self) -> &mut Token {
+        self.0.token_mut()
+    }
+}
+
+pub fn words(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    analyzer
+        .token_stream(text)
+        .process(&mut |t| out.push(t.text.clone()));
+    out
+}
+
+/// Clean a document's pages for storage and search.
+pub fn clean_pages(raw: Vec<String>) -> Vec<String> {
+    let pages: Vec<String> = raw
+        .iter()
+        .map(|p| {
+            attach_accents(p)
+                .nfc()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect::<String>()
+        })
+        .collect();
+    let vocabulary = Vocabulary::of(&pages);
+    pages.iter().map(|p| rejoin(p, &vocabulary)).collect()
+}
+
+/// Some PDFs draw "ü" as "¨" then "u", which would hide Müller from a search for him.
+/// Composes each such pair into the letter it was meant to be.
+fn attach_accents(page: &str) -> String {
+    let mut out = String::with_capacity(page.len());
+    let mut chars = page.chars().peekable();
+    while let Some(c) = chars.next() {
+        let accent = match c {
+            '¨' => '\u{308}',
+            '´' => '\u{301}',
+            'ˆ' => '\u{302}',
+            '˜' => '\u{303}',
+            'ˇ' => '\u{30c}',
+            '¸' => '\u{327}',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        let letter = chars.peek().map(|l| if *l == 'ı' { 'i' } else { *l });
+        // Only where the result is a real letter, so "farmer´s" style quotes mostly survive.
+        match letter.and_then(|l| compose(l, accent)) {
+            Some(whole) if !(c == '´' && letter == Some('s')) => {
+                out.push(whole);
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '\u{2010}' | '\u{2011}' | SOFT_HYPHEN)
+}
+
+/// Words and in-line hyphenated pairs a document uses, to judge ambiguous line breaks.
+struct Vocabulary {
+    words: HashSet<String>,
+    pairs: HashSet<(String, String)>,
+}
+
+impl Vocabulary {
+    fn of(pages: &[String]) -> Self {
+        let mut words = HashSet::new();
+        let mut pairs = HashSet::new();
+        for line in pages.iter().flat_map(|p| p.lines()) {
+            for chunk in line.split(|c: char| !c.is_alphanumeric() && !is_hyphen(c)) {
+                let parts: Vec<String> = chunk
+                    .split(is_hyphen)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                // "inter-" at a line end is half a word, not evidence of one.
+                if chunk.ends_with(is_hyphen) {
+                    continue;
+                }
+                for pair in parts.windows(2) {
+                    pairs.insert((pair[0].clone(), pair[1].clone()));
+                }
+                words.extend(parts);
+            }
+        }
+        Self { words, pairs }
+    }
+
+    /// Should "left-" + "right" lose its hyphen?
+    fn is_one_word(&self, left: &str, right: &str) -> bool {
+        let (left, right) = (left.to_lowercase(), right.to_lowercase());
+        if self.words.contains(&format!("{left}{right}")) {
+            return true;
+        }
+        if self.pairs.contains(&(left.clone(), right.clone())) {
+            return false;
+        }
+        !(self.words.contains(&left) && self.words.contains(&right))
+    }
+}
+
+/// Rejoin words that were split across lines.
+fn rejoin(page: &str, vocabulary: &Vocabulary) -> String {
+    let mut out = String::with_capacity(page.len());
+    let mut lines = page.lines().map(str::trim_end).peekable();
+    while let Some(line) = lines.next() {
+        let hyphen = line.chars().next_back().filter(|c| is_hyphen(*c));
+        let body = match hyphen {
+            Some(h) => &line[..line.len() - h.len_utf8()],
+            None => line,
+        };
+        out.extend(body.chars().filter(|c| *c != SOFT_HYPHEN));
+        let left = trailing_word(body);
+        let Some(hyphen) = hyphen.filter(|_| !left.is_empty()) else {
+            out.extend(hyphen);
+            out.push('\n');
+            continue;
+        };
+        // The rest of the word may be past a column or paragraph gap.
+        while lines.peek().is_some_and(|l| l.trim().is_empty()) {
+            lines.next();
+        }
+        let right = lines.peek().map_or("", |l| leading_word(l));
+        if right.is_empty() {
+            if hyphen != SOFT_HYPHEN {
+                out.push('-');
+            }
+            out.push('\n');
+            continue;
+        }
+        let splittable = left.chars().all(char::is_alphabetic)
+            && right.chars().next().is_some_and(char::is_lowercase);
+        let join = hyphen == SOFT_HYPHEN || (splittable && vocabulary.is_one_word(left, right));
+        if !join {
+            out.push('-');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn trailing_word(s: &str) -> &str {
+    let start = s
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric())
+        .last()
+        .map_or(s.len(), |(i, _)| i);
+    &s[start..]
+}
+
+fn leading_word(s: &str) -> &str {
+    let s = s.trim_start();
+    let end = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+    &s[..end]
+}
+
+/// A short extract of a page, with the byte ranges of `text` to highlight.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Snippet {
+    pub text: String,
+    pub highlights: Vec<Range<usize>>,
+}
+
+const SNIPPET_WORDS: usize = 32;
+
+/// The part of the page that best shows the search, or its opening words if nothing matches.
+pub fn snippet(page: &str, query: &Query) -> Snippet {
+    let mut spans = Vec::new();
+    let mut exact = Vec::new();
+    exact_analyzer().token_stream(page).process(&mut |t| {
+        spans.push(t.offset_from..t.offset_to);
+        exact.push(t.text.clone());
+    });
+    if spans.is_empty() {
+        return Snippet {
+            text: String::new(),
+            highlights: vec![],
+        };
+    }
+    let stems = words(&mut stem_analyzer(), page);
+
+    // For each word on the page, which part of the search it satisfies.
+    let mut matched: Vec<Option<usize>> = vec![None; spans.len()];
+    for (clause, atoms) in query.clauses.iter().enumerate() {
+        for atom in atoms {
+            match atom {
+                Atom::Word { stem, .. } => {
+                    for (i, s) in stems.iter().enumerate() {
+                        if s == stem {
+                            matched[i] = Some(clause);
+                        }
+                    }
+                }
+                Atom::Phrase(phrase) => {
+                    for (i, w) in exact.windows(phrase.len()).enumerate() {
+                        if w == phrase.as_slice() {
+                            matched[i..i + phrase.len()].fill(Some(clause));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let start = best_window(&matched);
+    let end = (start + SNIPPET_WORDS).min(spans.len());
+    let (from, to) = (spans[start].start, spans[end - 1].end);
+
+    let mut text = String::new();
+    if start > 0 {
+        text.push('…');
+    }
+    let mut highlights: Vec<Range<usize>> = Vec::new();
+    let mut at = from;
+    for i in start..end {
+        push_collapsed(&mut text, &page[at..spans[i].start]);
+        let begin = text.len();
+        text.push_str(&page[spans[i].clone()]);
+        if matched[i].is_some() {
+            highlights.push(begin..text.len());
+        }
+        at = spans[i].end;
+    }
+    debug_assert_eq!(at, to);
+    if end < spans.len() {
+        text.push('…');
+    }
+    Snippet { text, highlights }
+}
+
+fn best_window(matched: &[Option<usize>]) -> usize {
+    let mut best = (0, 0, 0);
+    for start in (0..matched.len()).filter(|i| matched[*i].is_some()) {
+        let window = &matched[start..(start + SNIPPET_WORDS).min(matched.len())];
+        let hits = window.iter().flatten().count();
+        let distinct = window.iter().flatten().collect::<HashSet<_>>().len();
+        if (distinct, hits) > (best.0, best.1) {
+            best = (distinct, hits, start);
+        }
+    }
+    // Leave a few words of lead-in before the first match.
+    best.2.saturating_sub(6)
+}
+
+fn push_collapsed(out: &mut String, gap: &str) {
+    for c in gap.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clean(page: &str) -> String {
+        clean_pages(vec![page.into()]).remove(0)
+    }
+
+    #[test]
+    fn rejoins_words_split_across_lines() {
+        assert_eq!(clean("and inter-\npreted them"), "and interpreted them");
+        assert_eq!(
+            clean("and inter\u{ad}\npreted them"),
+            "and interpreted them"
+        );
+        // Across a column gap.
+        assert_eq!(clean("inter-\n\n\npreted"), "interpreted");
+    }
+
+    #[test]
+    fn related_words_match_and_lookalikes_do_not() {
+        let stem = |w: &str| words(&mut stem_analyzer(), w).remove(0);
+        for (a, b) in [
+            ("farmer", "farmers"),
+            ("climate", "climatic"),
+            ("fertilizer", "fertilisers"),
+            ("vegetable", "vegetables"),
+            ("colour", "colors"),
+            ("organisation", "organized"),
+        ] {
+            assert_eq!(stem(a), stem(b), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("fertilizer", "fertility"),
+            ("vegetable", "vegetation"),
+            ("experience", "experiment"),
+            ("import", "important"),
+            ("severe", "several"),
+            ("author", "authority"),
+            ("organic", "organization"),
+            ("public", "publication"),
+        ] {
+            assert_ne!(stem(a), stem(b), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn reattaches_loose_accents() {
+        assert_eq!(
+            clean("K¨oppen, Hern´andez, Mu˜noz"),
+            "Köppen, Hernández, Muñoz"
+        );
+        assert_eq!(clean("Vaˇsíˇckov´a Garc´ıa"), "Vašíčková García");
+        assert_eq!(clean("farmer´s ~ 5 ¨ x"), "farmer´s ~ 5 ¨ x");
+    }
+
+    #[test]
+    fn keeps_real_hyphens_at_line_ends() {
+        // Used with a hyphen elsewhere in the document.
+        assert_eq!(
+            clean("a climate-smart farm\nis climate-\nsmart"),
+            "a climate-smart farm\nis climate-smart"
+        );
+        // Both halves are words in their own right.
+        assert_eq!(
+            clean("the rain fed crops\nin rain-\nfed fields"),
+            "the rain fed crops\nin rain-fed fields"
+        );
+        assert_eq!(clean("in 2010-\n2015 and"), "in 2010-2015 and");
+        assert_eq!(clean("COVID-\n19 cases"), "COVID-19 cases");
+    }
+
+    #[test]
+    fn a_word_seen_whole_wins_over_its_halves() {
+        assert_eq!(
+            clean("under standing understanding\nfull under-\nstanding"),
+            "under standing understanding\nfull understanding"
+        );
+    }
+
+    #[test]
+    fn leaves_dashes_and_page_ends_alone() {
+        assert_eq!(clean("yes -\nno"), "yes -\nno");
+        assert_eq!(clean("ends inter-"), "ends inter-");
+        assert_eq!(clean(""), "");
+    }
+
+    #[test]
+    fn snippet_shows_and_highlights_matches() {
+        let filler = "word ".repeat(100);
+        let page = format!("{filler}\nClimate   change threatens Népal's farmers. {filler}");
+        let s = snippet(&page, &Query::parse("nepal farmer \"climate change\""));
+        let lit: Vec<&str> = s.highlights.iter().map(|r| &s.text[r.clone()]).collect();
+        assert_eq!(lit, ["Climate", "change", "Népal", "farmers"]);
+        assert!(s.text.contains("Climate change threatens"));
+        assert!(s.text.starts_with('…') && s.text.ends_with('…'));
+    }
+
+    #[test]
+    fn snippet_handles_blank_and_unmatched_pages() {
+        assert_eq!(snippet(" \n", &Query::parse("x")).text, "");
+        assert_eq!(snippet("some text", &Query::parse("x")).text, "some text");
+    }
+}

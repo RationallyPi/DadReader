@@ -1,0 +1,13 @@
+# Dad's papers and any local library must never reach the public repo
+*.pdf
+*.PDF
+*.Pdf
+/library/
+*.db
+*.db-wal
+*.db-shm
+
+/target/
+node_modules/
+dist/
+.DS_Store
