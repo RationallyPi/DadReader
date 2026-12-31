@@ -134,7 +134,10 @@ function Welcome({ stats }: { stats: Stats }) {
   return (
     <div className="welcome">
       <h1>{count(stats.documents, "document")}</h1>
-      <p>{count(stats.pages, "page")} ready to search</p>
+      <p>
+        {count(stats.pages - stats.blank_pages, "page")} ready to search
+        {stats.blank_pages > 0 && `, ${stats.blank_pages.toLocaleString()} without readable text`}
+      </p>
       <p className="hint">
         Try <kbd>climate change nepal</kbd> for all the words, <kbd>"climate change"</kbd> for the
         exact phrase, or <kbd>nepal -india</kbd> to leave something out.
