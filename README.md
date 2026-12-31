@@ -9,7 +9,7 @@ Everything stays on your computer.
 
 ## The app
 
-Every push builds an Apple Silicon Mac app. Download `DadReader-mac` from the latest run under
+Every push builds an Apple Silicon Mac app. Download `DadReader-macos-15` from the latest run under
 [Actions](https://github.com/RationallyPi/DadReader/actions). It is not signed by Apple, so the first
 time you open it, macOS blocks it: go to System Settings → Privacy & Security and choose Open Anyway.
 
