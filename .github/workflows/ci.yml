@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -41,13 +41,14 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
         working-directory: app
       - name: Build the app
         run: npx tauri build --bundles app,dmg
         working-directory: app
+      - run: cargo clippy --release -p dadreader-app --all-targets -- -D warnings
       - run: cargo test --release -p dadreader-app
       - run: cargo build --release -p dadreader-cli -p dadreader-core --bins --examples
 

@@ -189,10 +189,19 @@ mod tests {
     fn parts_cover_the_whole_snippet() {
         let snippet = Snippet {
             text: "…in Népal now".into(),
-            highlights: vec![6..12],
+            highlights: vec![3..5, 6..12],
         };
         let parts = parts(&snippet);
         let shown: Vec<_> = parts.iter().map(|p| (p.text.as_str(), p.hit)).collect();
-        assert_eq!(shown, [("…in ", false), ("Népal", true), (" now", false)]);
+        assert_eq!(
+            shown,
+            [
+                ("…", false),
+                ("in", true),
+                (" ", false),
+                ("Népal", true),
+                (" now", false)
+            ]
+        );
     }
 }
