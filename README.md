@@ -5,9 +5,21 @@ page of all of them at once, and see exactly which pages match.
 
 Everything stays on your computer.
 
-**Status:** the engine works from the command line. The Mac app comes next.
+**Status:** early. The app can import and search; reading pages in the app comes next.
 
-## Try it
+## The app
+
+Every push builds an Apple Silicon Mac app. Download `DadReader-mac` from the latest run under
+[Actions](https://github.com/RationallyPi/DadReader/actions). It is not signed by Apple, so the first
+time you open it, macOS blocks it: go to System Settings → Privacy & Security and choose Open Anyway.
+
+To run it from source you need Node and the [Tauri prerequisites](https://tauri.app/start/prerequisites/):
+
+```sh
+cd app && npm install && npm run tauri dev
+```
+
+## Command line
 
 You need [Rust](https://rustup.rs), a C compiler and libclang.
 
@@ -34,6 +46,7 @@ Documents that contain all the words, but never on one page, are listed separate
   stores the page text, and Tantivy indexes it. The index can be deleted at any
   time and is rebuilt from the database.
 - `crates/cli`: the command-line tool.
+- `app`: the desktop app, built with Tauri and React.
 
 ```sh
 cargo test                                                        # tests
