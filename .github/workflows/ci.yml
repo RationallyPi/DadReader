@@ -73,11 +73,11 @@ jobs:
             -e 'delay 1' -e 'keystroke "climate change and nepal"' -e 'end tell' || echo "::warning::could not type into the app"
           sleep 4
           screencapture -x searched.png
-          # Tab past the two Add buttons to the first result and open it.
+          # Enter in the search box goes to the next matching page.
           osascript -e 'tell application "System Events"' \
-            -e 'key code 48' -e 'key code 48' -e 'key code 48' -e 'delay 1' -e 'key code 49' -e 'end tell' || true
+            -e 'key code 36' -e 'end tell' || true
           sleep 5
-          screencapture -x reader.png
+          screencapture -x next-match.png
           cat app.log
           kill -0 $pid
 

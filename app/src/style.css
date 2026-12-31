@@ -274,11 +274,3 @@ mark {
   color: #6b6660;
   text-align: center;
 }
-@media (max-width: 760px) {
-  #root > .split {
-    grid-template-columns: 1fr;
-  }
-  .split > main {
-    display: none;
-  }
-}

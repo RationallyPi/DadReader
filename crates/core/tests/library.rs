@@ -328,3 +328,42 @@ fn shows_pages_with_highlights() {
     assert_eq!(import(&library, desk.papers()).added, 0);
     assert!(library.page_image(doc, 2, 600).is_ok());
 }
+
+#[test]
+fn points_to_the_strongest_page() {
+    let desk = Desk::new();
+    let filler = "other words about something else entirely ".repeat(8);
+    desk.add(
+        "a.pdf",
+        &[
+            &format!("glacier {filler}"),
+            "glacier melt, glacier retreat, glacier lakes",
+            &format!("glacier {filler}"),
+        ],
+    );
+    let library = desk.open();
+    import(&library, desk.papers());
+    let r = search(&library, "glacier");
+    assert_eq!(r.same_page[0].pages, [1, 2, 3]);
+    assert_eq!(r.same_page[0].best_page, 2);
+}
+
+#[test]
+fn prefers_pages_that_discuss_it_over_reference_lists() {
+    let desk = Desk::new();
+    let entry = "Rai P. 2021. Climate change in Nepal. Climate change and Nepal, 12: 3-9.\n";
+    let text = "Climate change is altering when farmers in Nepal sow their wheat.\n";
+    let references = format!("References\n{}", entry.repeat(20));
+    desk.add("a.pdf", &["Title page", text, &references]);
+    desk.add("only-cites.pdf", &["Something else entirely", &references]);
+    let library = desk.open();
+    import(&library, desk.papers());
+    let r = search(&library, "climate change nepal");
+    assert_eq!(
+        (r.same_page[0].name.as_str(), r.same_page[0].best_page),
+        ("a", 2)
+    );
+    // Still found, just ranked lower.
+    assert_eq!(r.same_page[0].pages, [2, 3]);
+    assert_eq!(r.same_page[1].name, "only-cites");
+}

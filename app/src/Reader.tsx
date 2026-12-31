@@ -97,6 +97,12 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = e.target instanceof HTMLInputElement;
+      // From the search box, Enter steps through matches as in a browser's find bar.
+      if (typing && e.key === "Enter") {
+        const to = e.shiftKey ? previous : next;
+        if (to) go(to);
+        return;
+      }
       if (e.key === "Escape" && !typing) onClose();
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowLeft" && previous) go(previous);

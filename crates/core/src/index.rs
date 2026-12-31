@@ -19,11 +19,13 @@ use tantivy::{
 };
 
 use crate::query::{Atom, Query};
-use crate::text::{exact_analyzer, stem_analyzer};
+use crate::text::{exact_analyzer, reference_pages, stem_analyzer};
 use crate::{Error, Result};
 
 /// Bump to have every library rebuild its index on next open.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// How much a match in a list of references counts, next to one in the text.
+const REFERENCES_WEIGHT: f32 = 0.2;
 const WRITER_MEMORY: usize = 256 << 20;
 
 pub struct PageIndex {
@@ -36,6 +38,7 @@ pub struct PageIndex {
 struct Fields {
     doc: Field,
     page: Field,
+    references: Field,
     stem: Field,
     exact: Field,
 }
@@ -53,6 +56,8 @@ pub struct DocHit {
     pub score: f32,
     /// Matching page numbers, in reading order.
     pub pages: Vec<i64>,
+    /// The page that matches best.
+    pub best_page: i64,
 }
 
 #[derive(Debug, Default)]
@@ -76,6 +81,7 @@ impl PageIndex {
         let fields = Fields {
             doc: schema.add_u64_field("doc", FAST | INDEXED),
             page: schema.add_u64_field("page", FAST),
+            references: schema.add_bool_field("references", FAST),
             stem: schema.add_text_field("stem", text("stem", IndexRecordOption::WithFreqs)),
             exact: schema.add_text_field(
                 "exact",
@@ -220,6 +226,7 @@ impl Writer {
     pub fn put(&self, doc: i64, pages: &[String]) -> Result<()> {
         self.inner
             .delete_term(Term::from_field_u64(self.fields.doc, doc as u64));
+        let references = reference_pages(pages);
         for (i, text) in pages.iter().enumerate() {
             if text.is_empty() {
                 continue;
@@ -227,6 +234,7 @@ impl Writer {
             let mut entry = TantivyDocument::default();
             entry.add_u64(self.fields.doc, doc as u64);
             entry.add_u64(self.fields.page, i as u64 + 1);
+            entry.add_bool(self.fields.references, references[i]);
             entry.add_text(self.fields.stem, text);
             entry.add_text(self.fields.exact, text);
             self.inner.add_document(entry)?;
@@ -255,11 +263,17 @@ fn group(hits: Vec<PageHit>) -> Vec<DocHit> {
         .into_iter()
         .map(|(doc, mut pages)| {
             // A document's three best pages decide its rank, so long books don't win on bulk.
-            pages.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
+            pages.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.page.cmp(&b.page)));
             let score = pages.iter().take(3).map(|p| p.score).sum();
+            let best_page = pages[0].page;
             let mut pages: Vec<i64> = pages.iter().map(|p| p.page).collect();
             pages.sort_unstable();
-            DocHit { doc, score, pages }
+            DocHit {
+                doc,
+                score,
+                pages,
+                best_page,
+            }
         })
         .collect();
     out.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.doc.cmp(&b.doc)));
@@ -272,6 +286,7 @@ struct Pages;
 struct SegmentPages {
     doc: Column<u64>,
     page: Column<u64>,
+    references: Column<bool>,
     hits: Vec<PageHit>,
 }
 
@@ -283,6 +298,7 @@ impl Collector for Pages {
         Ok(SegmentPages {
             doc: segment.fast_fields().u64("doc")?,
             page: segment.fast_fields().u64("page")?,
+            references: segment.fast_fields().bool("references")?,
             hits: Vec::new(),
         })
     }
@@ -300,10 +316,14 @@ impl SegmentCollector for SegmentPages {
     type Fruit = Vec<PageHit>;
 
     fn collect(&mut self, entry: DocId, score: Score) {
+        let weight = match self.references.first(entry) {
+            Some(true) => REFERENCES_WEIGHT,
+            _ => 1.0,
+        };
         self.hits.push(PageHit {
             doc: self.doc.first(entry).unwrap_or(0) as i64,
             page: self.page.first(entry).unwrap_or(0) as i64,
-            score,
+            score: score * weight,
         });
     }
 

@@ -14,6 +14,7 @@ export interface Doc {
   folder: string;
   page_count: number;
   pages: number[];
+  best_page: number;
 }
 
 export interface Results {

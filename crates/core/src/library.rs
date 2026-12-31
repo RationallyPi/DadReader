@@ -29,6 +29,8 @@ pub struct DocResult {
     pub score: f32,
     /// Matching pages, numbered from 1.
     pub pages: Vec<i64>,
+    /// The one that matches best.
+    pub best_page: i64,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -65,6 +67,7 @@ impl Library {
             viewer: Mutex::new(PdfReader::new(None)),
         };
         library.index_leftovers()?;
+        library.remove_old_indexes();
         Ok(library)
     }
 
@@ -73,6 +76,13 @@ impl Library {
         self.viewer = Mutex::new(PdfReader::new(Some(command.clone())));
         self.worker = Some(command);
         self
+    }
+
+    /// Indexes from earlier versions of the app are only taking up space.
+    fn remove_old_indexes(&self) {
+        for version in 1..index::VERSION {
+            let _ = fs::remove_dir_all(self.root.join(format!("index-v{version}")));
+        }
     }
 
     /// Finish what an interrupted import or a missing index left undone.
@@ -123,6 +133,7 @@ impl Library {
                     page_count: doc.pages,
                     score: hit.score,
                     pages: hit.pages,
+                    best_page: hit.best_page,
                 });
             }
         }

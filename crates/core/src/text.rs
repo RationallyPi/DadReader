@@ -275,6 +275,74 @@ fn leading_word(s: &str) -> &str {
     &s[..end]
 }
 
+/// Which pages are lists of references. They repeat a paper's key words in every
+/// entry, so without this they would look like its best pages.
+///
+/// A list starts at a "References" heading with dated entries under it, and lasts while pages stay
+/// dense with years. Neither sign is enough alone: contents pages have the heading,
+/// and introductions can cite as densely as a bibliography.
+pub fn reference_pages(pages: &[String]) -> Vec<bool> {
+    let mut in_list = false;
+    pages
+        .iter()
+        .map(|page| {
+            let (words, years) = count_years(page);
+            // At least 25 years per 1,000 words. Measured on real papers, reference
+            // lists have 25 to 70 and most other pages under 20.
+            let dense = years >= 3 && years * 1000 >= words * 25;
+            in_list = starts_references(page) || (in_list && dense);
+            in_list && dense
+        })
+        .collect()
+}
+
+fn is_reference_heading(line: &str) -> bool {
+    let title = line
+        .trim_matches(|c: char| !c.is_alphabetic())
+        .to_lowercase();
+    matches!(
+        title.as_str(),
+        "references"
+            | "reference"
+            | "references cited"
+            | "references and notes"
+            | "bibliography"
+            | "literature cited"
+            | "works cited"
+    )
+}
+
+/// A contents page has the heading too, but no entries after it.
+fn starts_references(page: &str) -> bool {
+    let mut lines = page.lines();
+    while let Some(line) = lines.next() {
+        if is_reference_heading(line) && lines.clone().any(|l| count_years(l).1 > 0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many words, and how many of them are years.
+fn count_years(text: &str) -> (usize, usize) {
+    let (mut words, mut years) = (0, 0);
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        words += 1;
+        // Also "2021a", as used to tell apart papers from one year.
+        let digits = word.strip_suffix(|c: char| c.is_ascii_lowercase());
+        let digits = digits.unwrap_or(word);
+        years += usize::from(
+            digits.len() == 4
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (digits.starts_with("19") || digits.starts_with("20")),
+        );
+    }
+    (words, years)
+}
+
 /// A short extract of a page, with the byte ranges of `text` to highlight.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Snippet {
@@ -470,6 +538,29 @@ mod tests {
         assert_eq!(
             clean("under standing understanding\nfull under-\nstanding"),
             "under standing understanding\nfull understanding"
+        );
+    }
+
+    #[test]
+    fn tells_reference_lists_from_pages_that_cite_a_lot() {
+        let entry =
+            "Adhikari P, Joshi R. 2024. Climate change in Nepal. Journal of Soil, 12: 3-9.\n";
+        let cites =
+            "As shown before (Joshi, 2019; Rai, 2020; Thapa, 2021a), yields fell.\n".repeat(9);
+        let prose = "Farmers described how the rains had shifted over the years.\n".repeat(20);
+        let pages = [
+            "Contents\nMethods\nReferences\n".to_string(),
+            cites,
+            prose.clone(),
+            format!("{prose}\n7. REFERENCES\n{entry}"),
+            entry.repeat(12),
+            entry.repeat(9),
+            prose,
+            entry.repeat(9),
+        ];
+        assert_eq!(
+            reference_pages(&pages),
+            [false, false, false, false, true, true, false, false]
         );
     }
 

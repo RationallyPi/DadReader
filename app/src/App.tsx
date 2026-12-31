@@ -7,6 +7,8 @@ import type { Doc, Extract, Progress, Report, Results, Stats } from "./engine";
 
 const DOCS_AT_ONCE = 30;
 const EXTRACTS_PER_DOC = 3;
+/** Wait for a pause in typing before opening a paper, so they don't flash past. */
+const OPEN_AFTER_MS = 250;
 
 /** The page being read, and the search it came from. */
 interface Reading {
@@ -27,6 +29,7 @@ export function App() {
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState<Reading>();
+  const [closed, setClosed] = useState(false);
   const importing = useRef(false);
 
   const refreshStats = useCallback(
@@ -54,6 +57,34 @@ export function App() {
       clearTimeout(timer);
     };
   }, [query, documents]);
+
+  // Each new search opens its best page. The same search run again, as after an
+  // import, leaves the reader where it is.
+  const opened = useRef("");
+  useEffect(() => {
+    const best = found && (found.results.same_page[0] ?? found.results.across_pages[0]);
+    if (!best) {
+      opened.current = "";
+      setReading(undefined);
+      return;
+    }
+    if (found.query === opened.current) return;
+    const timer = setTimeout(() => {
+      opened.current = found.query;
+      setClosed(false);
+      setReading({ doc: best, page: best.best_page, query: found.query });
+    }, OPEN_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [found]);
+
+  const openPage = useCallback((next: Reading) => {
+    opened.current = next.query;
+    setClosed(false);
+    setReading(next);
+  }, []);
+  const anyFound =
+    !!found && found.results.same_page.length + found.results.across_pages.length > 0;
+  const split = anyFound && !closed;
 
   const add = useCallback(
     async (paths: string[]) => {
@@ -113,7 +144,7 @@ export function App() {
         </button>
       </header>
 
-      <div className={reading ? "split" : undefined}>
+      <div className={split ? "split" : undefined}>
       <main>
         {error && (
           <p className="notice bad" role="alert">
@@ -123,21 +154,24 @@ export function App() {
         {progress && <Importing progress={progress} />}
         {report && <Imported report={report} onClose={() => setReport(undefined)} />}
         {found ? (
-          <Found key={found.query} query={found.query} results={found.results} reading={reading} onOpen={setReading} />
+          <Found key={found.query} query={found.query} results={found.results} reading={closed ? undefined : reading} onOpen={openPage} />
         ) : (
           stats && !progress && <Welcome stats={stats} />
         )}
       </main>
-      {reading && (
-        <Reader
-          key={`${reading.doc.id} ${reading.query}`}
-          doc={reading.doc}
-          page={reading.page}
-          query={reading.query}
-          onPage={(page) => setReading({ ...reading, page })}
-          onClose={() => setReading(undefined)}
-        />
-      )}
+        {split &&
+          (reading ? (
+            <Reader
+              key={reading.doc.id}
+              doc={reading.doc}
+              page={reading.page}
+              query={reading.query}
+              onPage={(page) => setReading({ ...reading, page })}
+              onClose={() => setClosed(true)}
+            />
+          ) : (
+            <section className="reader" />
+          ))}
       </div>
       {dragging && <div className="drop">Drop PDFs or folders to add them</div>}
     </>
@@ -247,12 +281,18 @@ function Docs({ docs, query, ...opening }: { docs: Doc[]; query: string } & Open
   );
 }
 
+/** The best page and the first others, in reading order. */
+function fewPages({ pages, best_page }: Doc) {
+  const others = pages.filter((p) => p !== best_page).slice(0, EXTRACTS_PER_DOC - 1);
+  return [best_page, ...others].sort((a, b) => a - b);
+}
+
 function DocCard({ doc, query, reading, onOpen }: { doc: Doc; query: string } & Opening) {
   const [all, setAll] = useState(false);
   const [extracts, setExtracts] = useState<Extract[]>([]);
   useEffect(() => {
     let current = true;
-    const pages = all ? doc.pages : doc.pages.slice(0, EXTRACTS_PER_DOC);
+    const pages = all ? doc.pages : fewPages(doc);
     engine.extracts(doc.id, pages, query).then(
       (e) => current && setExtracts(e),
       () => {},
