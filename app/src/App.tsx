@@ -2,10 +2,19 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as engine from "./engine";
+import { Reader } from "./Reader";
 import type { Doc, Extract, Progress, Report, Results, Stats } from "./engine";
 
 const DOCS_AT_ONCE = 30;
 const EXTRACTS_PER_DOC = 3;
+
+/** The page being read, and the search it came from. */
+interface Reading {
+  doc: Doc;
+  page: number;
+  query: string;
+}
+type OpenPage = (reading: Reading) => void;
 
 const count = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -17,6 +26,7 @@ export function App() {
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [reading, setReading] = useState<Reading>();
   const importing = useRef(false);
 
   const refreshStats = useCallback(
@@ -103,6 +113,7 @@ export function App() {
         </button>
       </header>
 
+      <div className={reading ? "split" : undefined}>
       <main>
         {error && (
           <p className="notice bad" role="alert">
@@ -112,11 +123,22 @@ export function App() {
         {progress && <Importing progress={progress} />}
         {report && <Imported report={report} onClose={() => setReport(undefined)} />}
         {found ? (
-          <Found key={found.query} query={found.query} results={found.results} />
+          <Found key={found.query} query={found.query} results={found.results} reading={reading} onOpen={setReading} />
         ) : (
           stats && !progress && <Welcome stats={stats} />
         )}
       </main>
+      {reading && (
+        <Reader
+          key={`${reading.doc.id} ${reading.query}`}
+          doc={reading.doc}
+          page={reading.page}
+          query={reading.query}
+          onPage={(page) => setReading({ ...reading, page })}
+          onClose={() => setReading(undefined)}
+        />
+      )}
+      </div>
       {dragging && <div className="drop">Drop PDFs or folders to add them</div>}
     </>
   );
@@ -182,7 +204,12 @@ function Imported({ report, onClose }: { report: Report; onClose: () => void }) 
   );
 }
 
-function Found({ query, results }: { query: string; results: Results }) {
+interface Opening {
+  reading?: Reading;
+  onOpen: OpenPage;
+}
+
+function Found({ query, results, ...opening }: { query: string; results: Results } & Opening) {
   const { same_page, across_pages } = results;
   const pages = same_page.reduce((n, d) => n + d.pages.length, 0);
   if (same_page.length + across_pages.length === 0) {
@@ -193,23 +220,23 @@ function Found({ query, results }: { query: string; results: Results }) {
       <p className="summary">
         {count(pages, "page")} in {count(same_page.length, "document")}
       </p>
-      <Docs docs={same_page} query={query} />
+      <Docs docs={same_page} query={query} {...opening} />
       {across_pages.length > 0 && (
         <>
           <h2>Words found, but on different pages</h2>
-          <Docs docs={across_pages} query={query} />
+          <Docs docs={across_pages} query={query} {...opening} />
         </>
       )}
     </>
   );
 }
 
-function Docs({ docs, query }: { docs: Doc[]; query: string }) {
+function Docs({ docs, query, ...opening }: { docs: Doc[]; query: string } & Opening) {
   const [shown, setShown] = useState(DOCS_AT_ONCE);
   return (
     <>
       {docs.slice(0, shown).map((doc) => (
-        <DocCard key={doc.id} doc={doc} query={query} />
+        <DocCard key={doc.id} doc={doc} query={query} {...opening} />
       ))}
       {docs.length > shown && (
         <button className="more" onClick={() => setShown(shown + DOCS_AT_ONCE)}>
@@ -220,7 +247,7 @@ function Docs({ docs, query }: { docs: Doc[]; query: string }) {
   );
 }
 
-function DocCard({ doc, query }: { doc: Doc; query: string }) {
+function DocCard({ doc, query, reading, onOpen }: { doc: Doc; query: string } & Opening) {
   const [all, setAll] = useState(false);
   const [extracts, setExtracts] = useState<Extract[]>([]);
   useEffect(() => {
@@ -246,10 +273,16 @@ function DocCard({ doc, query }: { doc: Doc; query: string }) {
       <ol>
         {extracts.map((e) => (
           <li key={e.page}>
-            <span className="page">p. {e.page}</span>
-            <span>
-              {e.parts.map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}
-            </span>
+            <button
+              className="extract"
+              aria-current={reading?.doc.id === doc.id && reading.page === e.page}
+              onClick={() => onOpen({ doc, page: e.page, query })}
+            >
+              <span className="page">p. {e.page}</span>
+              <span>
+                {e.parts.map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}
+              </span>
+            </button>
           </li>
         ))}
       </ol>

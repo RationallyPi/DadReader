@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 app, pdf = sys.argv[1:]
-request = pdf.encode()
+request = json.dumps({"path": pdf, "want": "text"}).encode()
 out = subprocess.run(
     [app, "--pdf-worker"],
     input=struct.pack("<I", len(request)) + request,

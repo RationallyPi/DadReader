@@ -59,6 +59,7 @@ pub struct NewDoc {
 }
 
 pub struct DocRow {
+    pub hash: String,
     pub name: String,
     pub folder: String,
     pub pages: i64,
@@ -87,12 +88,13 @@ impl Store {
     pub fn doc(&self, id: i64) -> Result<Option<DocRow>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT name, folder, pages FROM docs WHERE id = ?1")?
+            .prepare_cached("SELECT hash, name, folder, pages FROM docs WHERE id = ?1")?
             .query_row([id], |r| {
                 Ok(DocRow {
-                    name: r.get(0)?,
-                    folder: r.get(1)?,
-                    pages: r.get(2)?,
+                    hash: r.get(0)?,
+                    name: r.get(1)?,
+                    folder: r.get(2)?,
+                    pages: r.get(3)?,
                 })
             })
             .optional()?)

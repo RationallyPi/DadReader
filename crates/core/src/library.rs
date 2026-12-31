@@ -2,10 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::highlight::{self, PageHits};
 use crate::import::{self, ImportOptions, ImportReport, Progress};
 use crate::index::{self, DocHit, PageIndex};
 use crate::store::Store;
 use crate::text::{self, Snippet};
+use crate::worker::{PdfReader, WorkerCommand};
 use crate::{Error, Query, Result, store};
 
 /// A folder holding the PDFs, the database and the search index.
@@ -13,6 +15,9 @@ pub struct Library {
     root: PathBuf,
     store: Mutex<Store>,
     index: PageIndex,
+    worker: Option<WorkerCommand>,
+    /// Draws the pages being read. Kept running so turning pages is quick.
+    viewer: Mutex<PdfReader>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -56,9 +61,18 @@ impl Library {
             index: PageIndex::open(&index_dir)?,
             store: Mutex::new(store),
             root,
+            worker: None,
+            viewer: Mutex::new(PdfReader::new(None)),
         };
         library.index_leftovers()?;
         Ok(library)
+    }
+
+    /// Read PDFs in separate processes: much faster imports, and safe from crashes.
+    pub fn with_worker(mut self, command: WorkerCommand) -> Self {
+        self.viewer = Mutex::new(PdfReader::new(Some(command.clone())));
+        self.worker = Some(command);
+        self
     }
 
     /// Finish what an interrupted import or a missing index left undone.
@@ -123,6 +137,46 @@ impl Library {
 
     pub fn page_text(&self, doc: i64, page: i64) -> Result<Option<String>> {
         self.store().page_text(doc, page)
+    }
+
+    /// Width and height of each page of a document, in points.
+    pub fn page_sizes(&self, doc: i64) -> Result<Vec<(f32, f32)>> {
+        let path = self.stored_pdf(doc)?;
+        self.viewer().sizes(&path).map_err(Error::Pdf)
+    }
+
+    /// One page as a PNG, `width` pixels wide.
+    pub fn page_image(&self, doc: i64, page: i64, width: u32) -> Result<Vec<u8>> {
+        let path = self.stored_pdf(doc)?;
+        self.viewer().image(&path, page, width).map_err(Error::Pdf)
+    }
+
+    /// Where on the page to highlight this search.
+    pub fn page_hits(&self, doc: i64, page: i64, query: &Query) -> Result<PageHits> {
+        let path = self.stored_pdf(doc)?;
+        let stored = self.store().page_text(doc, page)?.unwrap_or_default();
+        let letters = self.viewer().letters(&path, page).map_err(Error::Pdf)?;
+        Ok(highlight::locate(&stored, &letters, query))
+    }
+
+    fn stored_pdf(&self, doc: i64) -> Result<PathBuf> {
+        let doc = self.store().doc(doc)?.ok_or(Error::NoSuchDocument)?;
+        let path = import::stored_path(&self.files_dir(), &doc.hash);
+        if !path.exists() {
+            return Err(Error::Pdf(format!(
+                "The library's copy of “{}” is missing. Add the PDF again to restore it.",
+                doc.name
+            )));
+        }
+        Ok(path)
+    }
+
+    fn viewer(&self) -> MutexGuard<'_, PdfReader> {
+        self.viewer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn pdf_reader(&self) -> PdfReader {
+        PdfReader::new(self.worker.clone())
     }
 
     pub fn stats(&self) -> Result<Stats> {

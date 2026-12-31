@@ -4,6 +4,7 @@
 //! derived from it and can be thrown away and rebuilt at any time.
 
 mod error;
+mod highlight;
 mod import;
 mod index;
 mod library;
@@ -14,9 +15,9 @@ mod text;
 mod worker;
 
 pub use error::{Error, Result};
+pub use highlight::PageHits;
 pub use import::{Failure, ImportOptions, ImportReport, Progress};
 pub use library::{DocResult, Library, SearchResults, Stats};
-pub use pdf::PdfError;
 pub use query::{Atom, Query};
 pub use text::Snippet;
 pub use worker::{WorkerCommand, serve_pdf_worker};

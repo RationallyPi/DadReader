@@ -13,6 +13,10 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
     #[error("search index: {0}")]
     Index(#[from] tantivy::TantivyError),
+    #[error("{0}")]
+    Pdf(String),
+    #[error("that document is no longer in the library")]
+    NoSuchDocument,
     #[error("this library was made by a newer version of DadReader (format {found})")]
     NewerLibrary { found: i64 },
 }

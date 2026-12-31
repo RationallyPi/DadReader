@@ -45,6 +45,21 @@ export const search = (query: string) => invoke<Results>("search", { query });
 export const extracts = (doc: number, pages: number[], query: string) =>
   invoke<Extract[]>("extracts", { doc, pages, query });
 
+/** Left, top, right, bottom, as fractions of the page. */
+export type Area = [number, number, number, number];
+
+export interface PageHits {
+  areas: Area[];
+  focus: Area | null;
+}
+
+/** Width and height of every page. */
+export const pageSizes = (doc: number) => invoke<[number, number][]>("page_sizes", { doc });
+export const pageImage = (doc: number, page: number, width: number) =>
+  invoke<ArrayBuffer>("page_image", { doc, page, width });
+export const pageHits = (doc: number, page: number, query: string) =>
+  invoke<PageHits>("page_hits", { doc, page, query });
+
 export function importPaths(paths: string[], onProgress: (p: Progress) => void) {
   const progress = new Channel<Progress>();
   progress.onmessage = onProgress;

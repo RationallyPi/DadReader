@@ -9,7 +9,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use walkdir::WalkDir;
@@ -17,7 +17,7 @@ use walkdir::WalkDir;
 use crate::index::Writer;
 use crate::library::Library;
 use crate::store::{self, NewDoc, Source};
-use crate::worker::{PdfReader, WorkerCommand};
+use crate::worker::PdfReader;
 use crate::{Result, text};
 
 const SAVE_EVERY: Duration = Duration::from_secs(4);
@@ -26,8 +26,6 @@ const SAVE_EVERY: Duration = Duration::from_secs(4);
 pub struct ImportOptions<'a> {
     /// Worker threads; 0 picks a number that leaves the computer usable.
     pub threads: usize,
-    /// Reads PDFs in separate processes: much faster, and safe from crashes.
-    pub worker: Option<WorkerCommand>,
     /// Set to true to stop. Finished documents are kept.
     pub cancel: Option<&'a AtomicBool>,
 }
@@ -116,7 +114,7 @@ pub(crate) fn run(
         for _ in 0..threads {
             let (job_rx, out_tx) = (job_rx.clone(), out_tx.clone());
             let (context, stopping) = (&context, &stopping);
-            let mut reader = PdfReader::new(options.worker.clone());
+            let mut reader = library.pdf_reader();
             scope.spawn(move || {
                 for job in job_rx {
                     if stopping() || out_tx.send(context.process(job, &mut reader)).is_err() {
@@ -269,6 +267,7 @@ impl Workers {
         if let Some(s) = self.sources.get(path)
             && (s.size, s.modified) == (size, modified)
             && known(&s.hash)
+            && stored_path(&self.files, &s.hash).exists()
         {
             return Ok(Outcome::Unchanged);
         }
@@ -286,10 +285,13 @@ impl Workers {
         };
         // Claim the contents, so two copies in one import are read only once.
         if !self.hashes.lock().unwrap().insert(hash.clone()) {
+            // Puts the library's copy back if it has gone missing.
+            self.keep_copy(&job.path, &hash)
+                .map_err(|e| format!("could not copy into the library: {e}"))?;
             return Ok(Outcome::Duplicate(source));
         }
         let pages = reader
-            .extract(&job.path)
+            .text(&job.path)
             .and_then(|pages| {
                 self.keep_copy(&job.path, &hash)
                     .map_err(|e| format!("could not copy into the library: {e}"))?;
@@ -317,7 +319,9 @@ impl Workers {
             return Ok(());
         }
         fs::create_dir_all(to.parent().expect("stored files have a folder"))?;
-        let partial = to.with_extension("partial");
+        static COPIES: AtomicUsize = AtomicUsize::new(0);
+        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+        let partial = to.with_extension(format!("{copy}.partial"));
         fs::copy(from, &partial)?;
         fs::rename(&partial, &to)
     }

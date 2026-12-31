@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dadreader_core::{
-    ImportOptions, ImportReport, Library, Progress, Query, SearchResults, Snippet, Stats,
+    ImportOptions, ImportReport, Library, PageHits, Progress, Query, SearchResults, Snippet, Stats,
     WorkerCommand,
 };
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
 
 const PDF_WORKER: &str = "--pdf-worker";
@@ -34,7 +34,11 @@ impl Shared {
                     Some(dir) => PathBuf::from(dir),
                     None => app.path().app_data_dir().map_err(text)?.join("Library"),
                 };
-                Library::open(root).map_err(text)
+                let worker = WorkerCommand {
+                    program: std::env::current_exe().map_err(text)?,
+                    args: vec![PDF_WORKER.into()],
+                };
+                Ok(Library::open(root).map_err(text)?.with_worker(worker))
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -132,6 +136,46 @@ fn parts(snippet: &Snippet) -> Vec<Part> {
 }
 
 #[tauri::command]
+async fn page_sizes(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+) -> Result<Vec<(f32, f32)>, String> {
+    with_library(app, &shared, move |l| l.page_sizes(doc).map_err(text)).await
+}
+
+/// Raw PNG bytes, which are far quicker to hand over than JSON.
+#[tauri::command]
+async fn page_image(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    page: i64,
+    width: u32,
+) -> Result<Response, String> {
+    with_library(app, &shared, move |l| {
+        l.page_image(doc, page, width)
+            .map(Response::new)
+            .map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn page_hits(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    page: i64,
+    query: String,
+) -> Result<PageHits, String> {
+    with_library(app, &shared, move |l| {
+        l.page_hits(doc, page, &Query::parse(&query)).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn import_paths(
     app: AppHandle,
     shared: State<'_, Shared>,
@@ -142,15 +186,8 @@ async fn import_paths(
         return Err("An import is already running.".into());
     }
     let result = with_library(app, &shared, move |library| {
-        let options = ImportOptions {
-            worker: Some(WorkerCommand {
-                program: std::env::current_exe().map_err(text)?,
-                args: vec![PDF_WORKER.into()],
-            }),
-            ..Default::default()
-        };
         library
-            .import(&paths, &options, |p| {
+            .import(&paths, &ImportOptions::default(), |p| {
                 let _ = progress.send(p);
             })
             .map_err(text)
@@ -175,6 +212,9 @@ fn main() {
             stats,
             search,
             extracts,
+            page_sizes,
+            page_image,
+            page_hits,
             import_paths
         ])
         .run(tauri::generate_context!())

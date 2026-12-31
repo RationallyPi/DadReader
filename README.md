@@ -5,7 +5,7 @@ page of all of them at once, and see exactly which pages match.
 
 Everything stays on your computer.
 
-**Status:** early. The app can import and search; reading pages in the app comes next.
+**Status:** early. The app imports, searches, and opens pages with matches highlighted.
 
 ## The app
 
@@ -42,7 +42,7 @@ Documents that contain all the words, but never on one page, are listed separate
 
 ## How it works
 
-- `crates/core`: the engine. MuPDF reads the PDFs in separate processes, SQLite
+- `crates/core`: the engine. MuPDF reads and draws PDFs in separate processes, SQLite
   stores the page text, and Tantivy indexes it. The index can be deleted at any
   time and is rebuilt from the database.
 - `crates/cli`: the command-line tool.

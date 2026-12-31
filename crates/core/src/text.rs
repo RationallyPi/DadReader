@@ -284,23 +284,24 @@ pub struct Snippet {
 
 const SNIPPET_WORDS: usize = 32;
 
-/// The part of the page that best shows the search, or its opening words if nothing matches.
-pub fn snippet(page: &str, query: &Query) -> Snippet {
+/// Every word of a page, and which of them the search matched.
+pub struct Found {
+    /// Byte range of each word.
+    pub spans: Vec<Range<usize>>,
+    /// For each word, the part of the search it satisfies.
+    pub matched: Vec<Option<usize>>,
+    /// The word that starts the stretch showing the most of the search.
+    pub best: usize,
+}
+
+pub fn find(page: &str, query: &Query) -> Found {
     let mut spans = Vec::new();
     let mut exact = Vec::new();
     exact_analyzer().token_stream(page).process(&mut |t| {
         spans.push(t.offset_from..t.offset_to);
         exact.push(t.text.clone());
     });
-    if spans.is_empty() {
-        return Snippet {
-            text: String::new(),
-            highlights: vec![],
-        };
-    }
     let stems = words(&mut stem_analyzer(), page);
-
-    // For each word on the page, which part of the search it satisfies.
     let mut matched: Vec<Option<usize>> = vec![None; spans.len()];
     for (clause, atoms) in query.clauses.iter().enumerate() {
         for atom in atoms {
@@ -322,8 +323,28 @@ pub fn snippet(page: &str, query: &Query) -> Snippet {
             }
         }
     }
+    Found {
+        best: best_window(&matched),
+        spans,
+        matched,
+    }
+}
 
-    let start = best_window(&matched);
+/// The part of the page that best shows the search, or its opening words if nothing matches.
+pub fn snippet(page: &str, query: &Query) -> Snippet {
+    let Found {
+        spans,
+        matched,
+        best,
+    } = find(page, query);
+    if spans.is_empty() {
+        return Snippet {
+            text: String::new(),
+            highlights: vec![],
+        };
+    }
+    // Leave a few words of lead-in before the first match.
+    let start = best.saturating_sub(6);
     let end = (start + SNIPPET_WORDS).min(spans.len());
     let (from, to) = (spans[start].start, spans[end - 1].end);
 
@@ -359,8 +380,7 @@ fn best_window(matched: &[Option<usize>]) -> usize {
             best = (distinct, hits, start);
         }
     }
-    // Leave a few words of lead-in before the first match.
-    best.2.saturating_sub(6)
+    best.2
 }
 
 fn push_collapsed(out: &mut String, gap: &str) {

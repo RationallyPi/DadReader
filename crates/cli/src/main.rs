@@ -46,7 +46,10 @@ fn main() -> Result<()> {
         return Ok(dadreader_core::serve_pdf_worker()?);
     }
     let cli = Cli::parse();
-    let library = Library::open(&cli.library)?;
+    let library = Library::open(&cli.library)?.with_worker(WorkerCommand {
+        program: std::env::current_exe()?,
+        args: vec![PDF_WORKER.into()],
+    });
     match cli.command {
         Command::Import { paths, threads } => import(&library, &paths, threads),
         Command::Search { query, limit } => search(&library, &query.join(" "), limit),
@@ -67,10 +70,6 @@ fn import(library: &Library, paths: &[PathBuf], threads: usize) -> Result<()> {
     let live = std::io::stderr().is_terminal();
     let options = ImportOptions {
         threads,
-        worker: Some(WorkerCommand {
-            program: std::env::current_exe()?,
-            args: vec![PDF_WORKER.into()],
-        }),
         cancel: None,
     };
     let report = library.import(paths, &options, |p| {

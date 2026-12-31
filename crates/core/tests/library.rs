@@ -214,7 +214,6 @@ fn cancelled_import_keeps_finished_work_and_resumes() {
     let options = ImportOptions {
         threads: 2,
         cancel: Some(&cancel),
-        worker: None,
     };
     let first = library
         .import(&[desk.papers()], &options, |p| {
@@ -237,13 +236,10 @@ fn cancelled_import_keeps_finished_work_and_resumes() {
     assert_eq!(search(&library, "common").same_page.len(), 60);
 }
 
-fn with_worker(program: &str) -> ImportOptions<'static> {
-    ImportOptions {
-        worker: Some(WorkerCommand {
-            program: program.into(),
-            args: vec![],
-        }),
-        ..Default::default()
+fn worker(program: &str) -> WorkerCommand {
+    WorkerCommand {
+        program: program.into(),
+        args: vec![],
     }
 }
 
@@ -253,18 +249,14 @@ fn separate_processes_read_the_same_text() {
     for i in 0..30 {
         desk.add(
             &format!("{i}.pdf"),
-            &["Terraces in N\u{e9}pal", &format!("page two of {i}")],
+            &["Terraces in Nepal", &format!("page two of {i}")],
         );
     }
     fs::write(desk.papers().join("broken.pdf"), "not a pdf").unwrap();
-    let library = desk.open();
-    let report = library
-        .import(
-            &[desk.papers()],
-            &with_worker(env!("CARGO_BIN_EXE_pdf-worker")),
-            |_| {},
-        )
-        .unwrap();
+    let library = desk
+        .open()
+        .with_worker(worker(env!("CARGO_BIN_EXE_pdf-worker")));
+    let report = import(&library, desk.papers());
     assert_eq!(
         (report.added, report.pages, report.failed.len()),
         (30, 60, 1)
@@ -278,16 +270,61 @@ fn a_crashing_reader_fails_files_without_hanging_or_losing_the_app() {
     let desk = Desk::new();
     desk.add("a.pdf", &["one"]);
     desk.add("b.pdf", &["two"]);
-    let library = desk.open();
-    let report = library
-        .import(&[desk.papers()], &with_worker("false"), |_| {})
-        .unwrap();
+    let library = desk.open().with_worker(worker("false"));
+    let report = import(&library, desk.papers());
     assert_eq!((report.added, report.failed.len()), (0, 2));
     assert!(
         report.failed[0].reason.contains("crashed"),
         "{:?}",
         report.failed
     );
+    drop(library);
     // The files were not remembered as imported, so another try works.
-    assert_eq!(import(&library, desk.papers()).added, 2);
+    assert_eq!(import(&desk.open(), desk.papers()).added, 2);
+}
+
+#[test]
+fn shows_pages_with_highlights() {
+    let desk = Desk::new();
+    desk.add("a.pdf", &["cover", "soil and\nmore terraces here"]);
+    let library = desk
+        .open()
+        .with_worker(worker(env!("CARGO_BIN_EXE_pdf-worker")));
+    import(&library, desk.papers());
+    let doc = search(&library, "terrace").same_page[0].id;
+
+    assert_eq!(library.page_sizes(doc).unwrap(), [(595.0, 842.0); 2]);
+    let png = library.page_image(doc, 2, 600).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 600);
+
+    let hits = library.page_hits(doc, 2, &Query::parse("terrace")).unwrap();
+    let [area] = hits.areas[..] else {
+        panic!("{hits:?}")
+    };
+    assert_eq!(hits.focus, Some(area));
+    // Second line of the page, after the word "more".
+    assert!(area[0] > 0.1 && area[2] < 0.2, "{area:?}");
+    assert!(area[1] > 0.09 && area[3] < 0.13, "{area:?}");
+    assert!(
+        library
+            .page_hits(doc, 1, &Query::parse("terrace"))
+            .unwrap()
+            .areas
+            .is_empty()
+    );
+
+    assert!(library.page_image(doc, 3, 600).is_err());
+    assert!(library.page_sizes(999).is_err());
+    fs::remove_dir_all(desk.library_dir().join("files")).unwrap();
+    assert!(
+        library
+            .page_image(doc, 2, 600)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    // Adding the paper again puts the copy back.
+    assert_eq!(import(&library, desk.papers()).added, 0);
+    assert!(library.page_image(doc, 2, 600).is_ok());
 }
