@@ -49,18 +49,30 @@ jobs:
           pgrep -fl dadreader-app || echo "NOT RUNNING"
           find "$HOME/Library/Application Support/io.github.rationallypi.dadreader" -maxdepth 2 || true
 
-      - name: Run it directly, to see any error
+      - name: Run it directly, and watch the window over time
         run: |
-          pkill -f dadreader-app || true; sleep 2
+          pkill -f dadreader-app || true; killall CoreServicesUIAgent || true; sleep 2
           /Applications/DadReader.app/Contents/MacOS/dadreader-app > direct.log 2>&1 &
-          pid=$!; sleep 8
+          pid=$!
+          for t in 04 10 20 40; do
+            sleep $((10#$t - ${last:-0})); last=$((10#$t))
+            screencapture -x "3-after-${t}s.png"
+          done
           kill -0 $pid && echo "RUNNING" || { wait $pid; echo "EXITED with $?"; }
+          osascript -e 'tell application "System Events"' \
+            -e "set frontmost of (first process whose unix id is $pid) to true" \
+            -e 'delay 1' -e 'keystroke "nepal"' -e 'end tell' || true
+          sleep 3; screencapture -x 4-typed.png
+          osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to set size of window 1 to {900, 600}" || true
+          sleep 3; screencapture -x 5-resized.png
           cat direct.log
+          ps -axo pid,etime,%cpu,command | grep -i -E "dadreader|WebKit" | grep -v grep | cut -c1-200
 
       - name: Crash reports and system messages
         if: always()
         run: |
           find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -iname '*dadreader*' 2>/dev/null | while read -r f; do echo "== $f"; head -c 12000 "$f"; done
+          log show --last 4m --style compact --predicate 'process CONTAINS "WebKit" OR process == "dadreader-app"' | grep -iE "error|fault|fail|crash|terminat|denied|invalid|unresponsive" | cut -c1-330 | head -60
           log show --last 3m --style compact --predicate 'eventMessage CONTAINS[c] "dadreader" AND (process == "syspolicyd" OR process == "amfid" OR process == "kernel" OR process == "taskgated-helper" OR process == "CoreServicesUIAgent" OR process == "launchd")' | cut -c1-400 | tail -60
 
       - uses: actions/upload-artifact@v7
