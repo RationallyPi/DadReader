@@ -264,8 +264,10 @@ header button,
   border-radius: 7px;
 }
 .icon {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   height: 29px;
 }
 .gap {
@@ -597,7 +599,7 @@ dialog::backdrop {
     padding: 2px 4px;
   }
 }
-header [aria-pressed="true"]:not(.icon) {
+header .toggle[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }

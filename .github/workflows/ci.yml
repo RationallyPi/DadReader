@@ -81,9 +81,9 @@ jobs:
           screencapture -x next-match.png
           brew install cliclick > /dev/null 2>&1 || true
           # Two papers side by side, then back to one.
-          cliclick c:814,78 w:1000 c:150,330 || true
+          cliclick c:886,78 w:1000 c:150,330 || true
           sleep 4; screencapture -x split.png
-          cliclick c:814,78 || true
+          cliclick c:886,78 || true
           # A PDF put in the watched folder is imported by itself.
           target/release/examples/make_papers late 1 9
           cp late/paper-00000.pdf "inbox/Journal on Climate Change.pdf"
@@ -131,9 +131,9 @@ jobs:
           xattr -w com.apple.quarantine "01c1;$(printf %x "$(date +%s)");Safari;" /Applications/DadReader.app
           DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
           sleep 8
-          cliclick c:900,78; sleep 2; screencapture -x about.png
+          cliclick c:938,78; sleep 2; screencapture -x about.png
           osascript -e 'tell application "System Events" to key code 53' || true
-          sleep 1; cliclick c:975,78; sleep 3; screencapture -x updating.png
+          sleep 1; cliclick c:990,78; sleep 3; screencapture -x updating.png
           sleep 15; screencapture -x updated.png
           cat update.log server.log
           echo "installed: $(installed)"

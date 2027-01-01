@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from "rea
 import { About } from "./About";
 import { Browse } from "./Browse";
 import * as engine from "./engine";
-import { Folders, type List } from "./Folders";
+import { Folders } from "./Folders";
 import { childrenOf, nameOf } from "./paths";
 import { docMenu } from "./menu";
 import { Reader } from "./Reader";
@@ -52,7 +52,7 @@ export function App() {
   const [side, setSide] = useState<Side>(0);
   const reading = readings[side];
   const [removed, setRemoved] = useState<Gone[]>([]);
-  const [list, setList] = useState<List>();
+  const [showRemoved, setShowRemoved] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [progress, setProgress] = useState<Progress & { doing?: string }>();
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -295,12 +295,11 @@ export function App() {
     });
   const empty = stats?.documents === 0;
   const pickFolder = (path: string) => {
-    setList(undefined);
+    setShowRemoved(false);
     setFolder(path);
   };
   const sorted = childrenOf(folders, "").reduce((n, f) => n + f.documents, 0);
   const loose = (stats?.documents ?? 0) - sorted;
-  const shown = found || (list === "loose" && loose === 0) ? undefined : list;
   const sides: Side[] = split ? [0, 1] : [0];
 
   return (
@@ -325,16 +324,27 @@ export function App() {
         {progress && <Importing progress={progress} />}
         <span className="gap" />
         <button
+          className="icon toggle"
           aria-pressed={split}
-          title={split ? "Back to one paper" : "Read two papers side by side"}
+          aria-label="Split screen"
+          title={split ? "Back to one paper" : "Split screen: read two papers side by side"}
           disabled={empty}
           onClick={toggleSplit}
         >
-          Split screen
+          <SplitIcon />
         </button>
-        <button onClick={() => setAbout(true)}>About</button>
-        <button onClick={() => void update()} disabled={!!updating}>
-          {updating || "Update"}
+        <button className="icon" aria-label="About" title="About" onClick={() => setAbout(true)}>
+          <AboutIcon />
+        </button>
+        <button
+          className="icon"
+          aria-label="Update"
+          title="Update to the newest version"
+          disabled={!!updating}
+          onClick={() => void update()}
+        >
+          <UpdateIcon />
+          {updating && <span role="status">{updating}</span>}
         </button>
       </header>
 
@@ -367,9 +377,8 @@ export function App() {
                 }
                 onPick={pickFolder}
                 removed={removed.length}
-                loose={loose}
-                list={shown}
-                onList={setList}
+                showingRemoved={showRemoved && !found}
+                onShowRemoved={() => setShowRemoved(true)}
                 refreshing={refreshing}
                 onRefresh={() => void refresh()}
                 onChanged={(path) => {
@@ -390,9 +399,9 @@ export function App() {
                   onMenu={menu}
                   onSearchAll={() => setFolder("")}
                 />
-              ) : shown === "removed" ? (
+              ) : showRemoved ? (
                 <Removed papers={removed} onRestore={(ids) => void restore(ids).catch(fail)} />
-              ) : !folder && !shown ? null : (
+              ) : !folder && loose === 0 ? null : (
                 <Browse
                   hasFolders={childrenOf(folders, folder).length > 0 && !!folder}
                   key={folder}
@@ -499,6 +508,32 @@ function PanelIcon() {
     <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" aria-hidden="true">
       <rect x="0.75" y="0.75" width="16.5" height="12.5" rx="2.5" strokeWidth="1.5" />
       <path d="M6.5 1v12" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function SplitIcon() {
+  return (
+    <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" aria-hidden="true">
+      <rect x="0.75" y="0.75" width="6.5" height="12.5" rx="1.5" strokeWidth="1.5" />
+      <rect x="10.75" y="0.75" width="6.5" height="12.5" rx="1.5" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function AboutIcon() {
+  return (
+    <svg width="18" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <circle cx="9" cy="8" r="7" strokeWidth="1.5" />
+      <path d="M9 7.3v4M9 4.6v.1" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function UpdateIcon() {
+  return (
+    <svg width="18" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <path d="M9 1.5v8.500M5.500 6.700 9 10.200l3.500-3.500M2.500 11v3h13v-3" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
