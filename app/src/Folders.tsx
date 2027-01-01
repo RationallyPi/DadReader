@@ -5,6 +5,13 @@ import type { Doc, Folder } from "./engine";
 import { branch, childrenOf, join, nameOf, parentOf } from "./paths";
 import { popup } from "./menu";
 
+/** Lists next to the folders. */
+export type List = "loose" | "removed";
+const LIST_NAMES: Record<List, string> = {
+  loose: "Not in a folder",
+  removed: "Recently removed",
+};
+
 interface Props {
   folders: Folder[];
   /** The open folder, or "" for all papers. */
@@ -14,10 +21,12 @@ interface Props {
   onPick: (path: string) => void;
   /** Folders were changed, and this one should now be open. */
   onChanged: (path: string) => void;
-  /** How many papers can be restored, and whether those are being shown. */
+  /** How many papers are in no folder, and how many can be restored. */
+  loose: number;
   removed: number;
-  showingRemoved: boolean;
-  onShowRemoved: () => void;
+  /** Which of those two lists is being shown. */
+  list?: List;
+  onList: (list: List) => void;
   refreshing: boolean;
   onRefresh: () => void;
   onError: (message: string) => void;
@@ -28,7 +37,7 @@ type Editing = { rename: string } | { inside: string };
 /** Where you are, and the folders inside it. Searches look only in the open folder. */
 export function Folders(props: Props) {
   const { folders, current, found, onPick, onChanged, onError } = props;
-  const { removed, showingRemoved, onShowRemoved, refreshing, onRefresh } = props;
+  const { loose, removed, list, onList, refreshing, onRefresh } = props;
   const [editing, setEditing] = useState<Editing>();
   const fail = (e: unknown) => onError(String(e));
   const inside = childrenOf(folders, current);
@@ -76,7 +85,7 @@ export function Folders(props: Props) {
   return (
     <nav aria-label="Folders">
       <div className="crumbs">
-        <button className="plain" aria-current={!current && !showingRemoved} onClick={() => onPick("")}>
+        <button className="plain" aria-current={!current && !list} onClick={() => onPick("")}>
           All papers
         </button>
         {steps.map((name, i) => {
@@ -98,10 +107,10 @@ export function Folders(props: Props) {
             </span>
           );
         })}
-        {showingRemoved && (
+        {list && (
           <span>
             ›<button className="plain" aria-current>
-              Recently removed
+              {LIST_NAMES[list]}
             </button>
           </span>
         )}
@@ -140,7 +149,7 @@ export function Folders(props: Props) {
             ))}
           </div>
         )
-      ) : showingRemoved ? null : (
+      ) : list ? null : (
         <ul className="folders">
           {inside.map(({ path, documents }) => (
             <li key={path}>
@@ -159,11 +168,20 @@ export function Folders(props: Props) {
               )}
             </li>
           ))}
+          {!current && loose > 0 && (
+            <li>
+              <button className="folder" onClick={() => onList("loose")}>
+                <FolderIcon />
+                <span className="name">{LIST_NAMES.loose}</span>
+                <span className="count">{loose.toLocaleString()} ›</span>
+              </button>
+            </li>
+          )}
           {!current && removed > 0 && (
             <li>
-              <button className="folder removed" onClick={onShowRemoved}>
+              <button className="folder removed" onClick={() => onList("removed")}>
                 <BinIcon />
-                <span className="name">Recently removed</span>
+                <span className="name">{LIST_NAMES.removed}</span>
                 <span className="count">{removed.toLocaleString()} ›</span>
               </button>
             </li>

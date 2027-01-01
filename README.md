@@ -7,7 +7,7 @@ Everything stays on your computer.
 
 **Status:** early. The app imports, searches, opens pages with matches highlighted, and sorts papers into folders.
 
-- **Folders:** open one on the left to search only inside it, including the folders it contains. Right-click a
+- **Folders:** open one on the left to see its papers and to search only inside it, including the folders it contains. Right-click a
   folder to rename or remove it, and right-click papers to move them. Folders exist only in the library; your
   own files are never moved.
 - **Zoom:** Ctrl or Cmd with the scroll wheel, or pinch on a trackpad. Hold the left button to drag the page around.

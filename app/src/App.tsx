@@ -5,8 +5,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from "rea
 import { About } from "./About";
 import { Browse } from "./Browse";
 import * as engine from "./engine";
-import { Folders } from "./Folders";
-import { nameOf } from "./paths";
+import { Folders, type List } from "./Folders";
+import { childrenOf, nameOf } from "./paths";
 import { docMenu } from "./menu";
 import { Reader } from "./Reader";
 import { Removed } from "./Removed";
@@ -52,7 +52,7 @@ export function App() {
   const [side, setSide] = useState<Side>(0);
   const reading = readings[side];
   const [removed, setRemoved] = useState<Gone[]>([]);
-  const [showRemoved, setShowRemoved] = useState(false);
+  const [list, setList] = useState<List>();
   const [refreshing, setRefreshing] = useState(false);
   const [progress, setProgress] = useState<Progress & { doing?: string }>();
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -295,9 +295,12 @@ export function App() {
     });
   const empty = stats?.documents === 0;
   const pickFolder = (path: string) => {
-    setShowRemoved(false);
+    setList(undefined);
     setFolder(path);
   };
+  const sorted = childrenOf(folders, "").reduce((n, f) => n + f.documents, 0);
+  const loose = (stats?.documents ?? 0) - sorted;
+  const shown = found || (list === "loose" && loose === 0) ? undefined : list;
   const sides: Side[] = split ? [0, 1] : [0];
 
   return (
@@ -364,12 +367,13 @@ export function App() {
                 }
                 onPick={pickFolder}
                 removed={removed.length}
-                showingRemoved={showRemoved && !found}
-                onShowRemoved={() => setShowRemoved(true)}
+                loose={loose}
+                list={shown}
+                onList={setList}
                 refreshing={refreshing}
                 onRefresh={() => void refresh()}
                 onChanged={(path) => {
-                  setFolder(path);
+                  pickFolder(path);
                   changed();
                 }}
                 onError={fail}
@@ -386,10 +390,11 @@ export function App() {
                   onMenu={menu}
                   onSearchAll={() => setFolder("")}
                 />
-              ) : showRemoved ? (
+              ) : shown === "removed" ? (
                 <Removed papers={removed} onRestore={(ids) => void restore(ids).catch(fail)} />
-              ) : (
+              ) : !folder && !shown ? null : (
                 <Browse
+                  hasFolders={childrenOf(folders, folder).length > 0 && !!folder}
                   key={folder}
                   folder={folder}
                   version={version}

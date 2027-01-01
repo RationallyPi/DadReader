@@ -4,6 +4,8 @@ import type { DocInfo } from "./engine";
 
 interface Props {
   folder: string;
+  /** Whether the folder has other folders in it. */
+  hasFolders: boolean;
   /** Goes up whenever the library changes. */
   version: number;
   openDoc?: number;
@@ -12,8 +14,8 @@ interface Props {
   onError: (message: string) => void;
 }
 
-/** Every paper in a folder, by name. */
-export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Props) {
+/** The papers directly in a folder, by name. Without a folder, those that are in none. */
+export function Browse({ folder, hasFolders, version, openDoc, onOpen, onMenu, onError }: Props) {
   const [docs, setDocs] = useState<DocInfo[]>();
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const anchor = useRef(0);
@@ -22,7 +24,7 @@ export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Pr
     engine.documents(folder).then(
       (d) => {
         if (!current) return;
-        setDocs(d);
+        setDocs(d.filter((doc) => doc.folder.toLowerCase() === folder.toLowerCase()));
         setPicked(new Set());
       },
       (e) => current && onError(String(e)),
@@ -32,7 +34,7 @@ export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Pr
     };
   }, [folder, version, onError]);
 
-  if (!docs) return null;
+  if (!docs || (docs.length === 0 && hasFolders)) return null;
   if (docs.length === 0) {
     return (
       <p className="summary">
@@ -84,7 +86,6 @@ export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Pr
               <span>{doc.name}</span>
               <span className="meta">
                 {doc.page_count.toLocaleString()} {doc.page_count === 1 ? "page" : "pages"}
-                {doc.folder && doc.folder !== folder && ` · ${doc.folder.slice(folder ? folder.length + 1 : 0)}`}
               </span>
             </button>
           </li>
