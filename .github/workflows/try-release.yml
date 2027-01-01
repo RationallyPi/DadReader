@@ -14,7 +14,7 @@ permissions:
 jobs:
   try:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - name: Install from the public link
         run: |
@@ -31,17 +31,19 @@ jobs:
         run: |
           xattr -r -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" /Applications/DadReader.app
           spctl --assess --type execute --verbose=4 /Applications/DadReader.app 2>&1 || true
-          open /Applications/DadReader.app 2>&1 || true
+          # In the background: it waits for someone to answer the security message.
+          open /Applications/DadReader.app 2>&1 &
           sleep 12
           screencapture -x 1-downloaded.png
           pgrep -fl dadreader-app || echo "NOT RUNNING"
           pkill -f dadreader-app || true
-          osascript -e 'tell application "System Events" to key code 53' || true
+          pkill -x open || true
+          killall CoreServicesUIAgent || true
 
       - name: Open it once allowed
         run: |
           xattr -d -r com.apple.quarantine /Applications/DadReader.app
-          open /Applications/DadReader.app 2>&1 || true
+          open /Applications/DadReader.app 2>&1 &
           sleep 12
           screencapture -x 2-allowed.png
           pgrep -fl dadreader-app || echo "NOT RUNNING"
