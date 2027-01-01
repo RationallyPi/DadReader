@@ -104,17 +104,29 @@ impl Library {
         self.index.refresh()
     }
 
+    /// Imports files and folders, keeping the folders they are in.
     pub fn import(
         &self,
         paths: &[PathBuf],
         options: &ImportOptions,
         progress: impl FnMut(Progress),
     ) -> Result<ImportReport> {
-        import::run(self, paths, options, progress)
+        let work = import::find(self, paths, options.into);
+        import::run(self, work, options, progress)
     }
 
+    /// Searches the whole library.
     pub fn search(&self, query: &Query) -> Result<SearchResults> {
-        let hits = self.index.search(query)?;
+        self.search_in(query, "")
+    }
+
+    /// Searches one folder and the folders inside it. An empty name means everything.
+    pub fn search_in(&self, query: &Query, folder: &str) -> Result<SearchResults> {
+        let within = match folder {
+            "" => None,
+            folder => Some(self.docs_in(folder)?),
+        };
+        let hits = self.index.search(query, within.as_ref())?;
         Ok(SearchResults {
             same_page: self.describe(hits.same_page)?,
             across_pages: self.describe(hits.across_pages)?,
@@ -168,6 +180,28 @@ impl Library {
         let stored = self.store().page_text(doc, page)?.unwrap_or_default();
         let letters = self.viewer().letters(&path, page).map_err(Error::Pdf)?;
         Ok(highlight::locate(&stored, &letters, query))
+    }
+
+    /// The file to show for a document: the original if it is still where it was
+    /// imported from, otherwise the library's own copy.
+    pub fn file_of(&self, doc: i64) -> Result<PathBuf> {
+        let sources = {
+            let store = self.store();
+            let doc = store.doc(doc)?.ok_or(Error::NoSuchDocument)?;
+            store.source_paths(&doc.hash)?
+        };
+        match sources.into_iter().map(PathBuf::from).find(|p| p.exists()) {
+            Some(original) => Ok(original),
+            None => self.stored_pdf(doc),
+        }
+    }
+
+    pub fn setting(&self, name: &str) -> Result<Option<String>> {
+        self.store().setting(name)
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<()> {
+        self.store().set_setting(name, value)
     }
 
     fn stored_pdf(&self, doc: i64) -> Result<PathBuf> {

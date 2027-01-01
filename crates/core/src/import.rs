@@ -12,7 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use walkdir::WalkDir;
+use unicode_normalization::UnicodeNormalization;
+use walkdir::{DirEntry, WalkDir};
 
 use crate::index::Writer;
 use crate::library::Library;
@@ -28,6 +29,8 @@ pub struct ImportOptions<'a> {
     pub threads: usize,
     /// Set to true to stop. Finished documents are kept.
     pub cancel: Option<&'a AtomicBool>,
+    /// The library folder to put everything in. Empty for the top level.
+    pub into: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -45,6 +48,8 @@ pub struct Failure {
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ImportReport {
     pub added: usize,
+    /// Names of the documents added.
+    pub names: Vec<String>,
     pub pages: usize,
     /// Same contents as a document already in the library.
     pub duplicates: usize,
@@ -56,9 +61,16 @@ pub struct ImportReport {
     pub cancelled: bool,
 }
 
-struct Job {
-    path: PathBuf,
-    folder: String,
+/// Files to import, and the ones already known to be impossible.
+#[derive(Default)]
+pub(crate) struct Work {
+    pub jobs: Vec<Job>,
+    pub failed: Vec<Failure>,
+}
+
+pub(crate) struct Job {
+    pub path: PathBuf,
+    pub folder: String,
 }
 
 enum Outcome {
@@ -70,12 +82,14 @@ enum Outcome {
 
 pub(crate) fn run(
     library: &Library,
-    paths: &[PathBuf],
+    Work { jobs, failed }: Work,
     options: &ImportOptions,
     mut progress: impl FnMut(Progress),
 ) -> Result<ImportReport> {
-    let mut report = ImportReport::default();
-    let jobs = find_pdfs(paths, library.root(), &mut report.failed);
+    let mut report = ImportReport {
+        failed,
+        ..Default::default()
+    };
     let total = jobs.len() + report.failed.len();
     let mut done = report.failed.len();
     progress(Progress { done, total });
@@ -130,6 +144,7 @@ pub(crate) fn run(
                 match outcome {
                     Outcome::Added(doc) => {
                         report.added += 1;
+                        report.names.push(doc.name.clone());
                         report.pages += doc.pages.len();
                         report.blank_pages +=
                             doc.pages.iter().filter(|p| store::is_blank(p)).count();
@@ -257,12 +272,7 @@ impl Workers {
 
     fn read(&self, job: &Job, path: &str, reader: &mut PdfReader) -> Result<Outcome, String> {
         let meta = fs::metadata(&job.path).map_err(|e| e.to_string())?;
-        let size = meta.len() as i64;
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as i64);
+        let (size, modified) = stamp(&meta);
         let known = |hash: &str| self.hashes.lock().unwrap().contains(hash);
         if let Some(s) = self.sources.get(path)
             && (s.size, s.modified) == (size, modified)
@@ -331,16 +341,43 @@ pub(crate) fn stored_path(files: &Path, hash: &str) -> PathBuf {
     files.join(&hash[..2]).join(format!("{hash}.pdf"))
 }
 
-fn is_pdf(path: &Path) -> bool {
+/// Size and time of last change, which tell whether a file is still the same.
+pub(crate) fn stamp(meta: &fs::Metadata) -> (i64, i64) {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    (meta.len() as i64, modified)
+}
+
+/// Skips ".DS_Store"-style clutter, including the "._paper.pdf" stubs Macs leave
+/// on USB drives, and Safari's unfinished downloads.
+pub(crate) fn is_clutter(entry: &DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy();
+    entry.depth() > 0 && (name.starts_with('.') || name.ends_with(".download"))
+}
+
+/// The folder of `path` as seen from `base`, written the way the library does.
+pub(crate) fn folder_from(base: &Path, path: &Path) -> String {
+    path.parent()
+        .and_then(|p| p.strip_prefix(base).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/").nfc().collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_pdf(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
 /// Every PDF under `paths`, each with its folder relative to what the user picked.
-fn find_pdfs(paths: &[PathBuf], library: &Path, failed: &mut Vec<Failure>) -> Vec<Job> {
+pub(crate) fn find(library: &Library, paths: &[PathBuf], into: &str) -> Work {
+    let library = library.root();
     let library = library.canonicalize().unwrap_or_else(|_| library.into());
     let mut seen = HashSet::new();
     let mut jobs = Vec::new();
+    let mut failed = Vec::new();
     let mut fail = |path: &Path, reason: String| {
         failed.push(Failure {
             path: path.to_string_lossy().into_owned(),
@@ -368,20 +405,16 @@ fn find_pdfs(paths: &[PathBuf], library: &Path, failed: &mut Vec<Failure>) -> Ve
         let walk = WalkDir::new(&root)
             .sort_by_file_name()
             .into_iter()
-            .filter_entry(|e| {
-                // Skips ".DS_Store"-style clutter, including the "._paper.pdf" stubs Macs leave on USB drives.
-                e.depth() == 0
-                    || (!e.file_name().to_string_lossy().starts_with('.') && e.path() != library)
-            });
+            .filter_entry(|e| !is_clutter(e) && (e.depth() == 0 || e.path() != library));
         for entry in walk {
             match entry {
                 Ok(e) if e.file_type().is_file() && is_pdf(e.path()) => {
                     let path = e.into_path();
-                    let folder = path
-                        .parent()
-                        .and_then(|p| p.strip_prefix(&base).ok())
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default();
+                    let folder = match (into, folder_from(&base, &path)) {
+                        ("", folder) => folder,
+                        (into, folder) if folder.is_empty() => into.to_string(),
+                        (into, folder) => format!("{into}/{folder}"),
+                    };
                     if seen.insert(path.clone()) {
                         jobs.push(Job { path, folder });
                     }
@@ -394,5 +427,5 @@ fn find_pdfs(paths: &[PathBuf], library: &Path, failed: &mut Vec<Failure>) -> Ve
             }
         }
     }
-    jobs
+    Work { jobs, failed }
 }

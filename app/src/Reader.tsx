@@ -119,12 +119,16 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
         <span className="title" title={doc.name}>
           {doc.name}
         </span>
-        <button disabled={!previous} onClick={() => previous && go(previous)}>
-          ‹ Previous match
-        </button>
-        <button disabled={!next} onClick={() => next && go(next)}>
-          Next match ›
-        </button>
+        {doc.pages.length > 0 && (
+          <>
+            <button disabled={!previous} onClick={() => previous && go(previous)}>
+              ‹ Previous match
+            </button>
+            <button disabled={!next} onClick={() => next && go(next)}>
+              Next match ›
+            </button>
+          </>
+        )}
         <span role="status">
           Page {visible} of {doc.page_count}
           {position >= 0 && ` · match ${position + 1} of ${doc.pages.length}`}

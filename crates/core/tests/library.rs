@@ -214,6 +214,7 @@ fn cancelled_import_keeps_finished_work_and_resumes() {
     let options = ImportOptions {
         threads: 2,
         cancel: Some(&cancel),
+        ..Default::default()
     };
     let first = library
         .import(&[desk.papers()], &options, |p| {

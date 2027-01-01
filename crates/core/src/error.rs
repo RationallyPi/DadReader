@@ -15,6 +15,8 @@ pub enum Error {
     Index(#[from] tantivy::TantivyError),
     #[error("{0}")]
     Pdf(String),
+    #[error("{0}")]
+    Folder(String),
     #[error("that document is no longer in the library")]
     NoSuchDocument,
     #[error("this library was made by a newer version of DadReader (format {found})")]

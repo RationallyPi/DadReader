@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>DadReader adds the PDFs you put in its Watchlist folder, which is in Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>DadReader adds PDFs from the folders you choose.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>DadReader adds PDFs from the folders you choose.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>DadReader adds PDFs from the folders you choose.</string>
+</dict>
+</plist>

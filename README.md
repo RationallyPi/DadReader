@@ -5,7 +5,14 @@ page of all of them at once, and see exactly which pages match.
 
 Everything stays on your computer.
 
-**Status:** early. The app imports, searches, and opens pages with matches highlighted.
+**Status:** early. The app imports, searches, opens pages with matches highlighted, and sorts papers into folders.
+
+- **Folders:** pick one on the left to search only inside it, including the folders it contains. Right-click a
+  folder to rename or remove it, and right-click papers to move them. Folders exist only in the library; your
+  own files are never moved.
+- **Open in Finder:** right-click a paper to see the file it came from.
+- **Watchlist folder:** PDFs put in `Documents/DadReader Watchlist` are added by themselves, also the ones that
+  arrived while the app was closed. Use **Change** to watch another folder.
 
 ## The app
 
@@ -27,6 +34,7 @@ You need [Rust](https://rustup.rs), a C compiler and libclang.
 cargo build --release
 target/release/dadreader import ~/Papers
 target/release/dadreader search climate change and nepal
+target/release/dadreader search --folder Papers/Livestock disease
 ```
 
 The library is created in `./library`; use `--library <folder>` to put it elsewhere.

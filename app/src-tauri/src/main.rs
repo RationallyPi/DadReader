@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod watch;
+
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dadreader_core::{
-    ImportOptions, ImportReport, Library, PageHits, Progress, Query, SearchResults, Snippet, Stats,
-    WorkerCommand,
+    DocInfo, Folder, ImportOptions, ImportReport, Library, PageHits, Progress, Query,
+    SearchResults, Snippet, Stats, WorkerCommand,
 };
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
@@ -22,7 +23,8 @@ struct Shared(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     library: OnceLock<Result<Library, String>>,
-    importing: AtomicBool,
+    importing: Mutex<()>,
+    news: Mutex<Vec<ImportReport>>,
 }
 
 impl Shared {
@@ -42,6 +44,15 @@ impl Shared {
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// Held during an import. Another one waits for its turn.
+    fn importing(&self) -> MutexGuard<'_, ()> {
+        self.0.importing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn news(&self) -> MutexGuard<'_, Vec<ImportReport>> {
+        self.0.news.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -71,9 +82,12 @@ async fn search(
     app: AppHandle,
     shared: State<'_, Shared>,
     query: String,
+    folder: String,
 ) -> Result<SearchResults, String> {
     with_library(app, &shared, move |library| {
-        library.search(&Query::parse(&query)).map_err(text)
+        library
+            .search_in(&Query::parse(&query), &folder)
+            .map_err(text)
     })
     .await
 }
@@ -180,21 +194,91 @@ async fn import_paths(
     app: AppHandle,
     shared: State<'_, Shared>,
     paths: Vec<PathBuf>,
+    folder: String,
     progress: Channel<Progress>,
 ) -> Result<ImportReport, String> {
-    if shared.0.importing.swap(true, Ordering::SeqCst) {
-        return Err("An import is already running.".into());
-    }
-    let result = with_library(app, &shared, move |library| {
+    let queue = Shared::clone(&shared);
+    with_library(app, &shared, move |library| {
+        let _one_at_a_time = queue.importing();
+        let options = ImportOptions {
+            into: &folder,
+            ..Default::default()
+        };
         library
-            .import(&paths, &ImportOptions::default(), |p| {
+            .import(&paths, &options, |p| {
                 let _ = progress.send(p);
             })
             .map_err(text)
     })
-    .await;
-    shared.0.importing.store(false, Ordering::SeqCst);
-    result
+    .await
+}
+
+#[tauri::command]
+async fn folders(app: AppHandle, shared: State<'_, Shared>) -> Result<Vec<Folder>, String> {
+    with_library(app, &shared, |l| l.folders().map_err(text)).await
+}
+
+#[tauri::command]
+async fn documents(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    folder: String,
+) -> Result<Vec<DocInfo>, String> {
+    with_library(app, &shared, move |l| l.documents(&folder).map_err(text)).await
+}
+
+#[tauri::command]
+async fn create_folder(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    path: String,
+) -> Result<String, String> {
+    with_library(app, &shared, move |l| l.create_folder(&path).map_err(text)).await
+}
+
+#[tauri::command]
+async fn rename_folder(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    from: String,
+    to: String,
+) -> Result<String, String> {
+    with_library(app, &shared, move |l| {
+        l.rename_folder(&from, &to).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_folder(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    path: String,
+) -> Result<String, String> {
+    with_library(app, &shared, move |l| l.remove_folder(&path).map_err(text)).await
+}
+
+#[tauri::command]
+async fn move_documents(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    docs: Vec<i64>,
+    folder: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.move_documents(&docs, &folder).map_err(text)
+    })
+    .await
+}
+
+/// Selects the document in Finder, or in the file manager on other systems.
+#[tauri::command]
+async fn reveal(app: AppHandle, shared: State<'_, Shared>, doc: i64) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        let file = l.file_of(doc).map_err(text)?;
+        tauri_plugin_opener::reveal_item_in_dir(file).map_err(text)
+    })
+    .await
 }
 
 fn main() {
@@ -207,7 +291,13 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Shared::default())
+        .setup(|app| {
+            let shared = Shared::clone(&app.state::<Shared>());
+            watch::start(app.handle().clone(), shared);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             stats,
             search,
@@ -215,7 +305,18 @@ fn main() {
             page_sizes,
             page_image,
             page_hits,
-            import_paths
+            import_paths,
+            folders,
+            documents,
+            create_folder,
+            rename_folder,
+            remove_folder,
+            move_documents,
+            reveal,
+            watch::watch_news,
+            watch::watch_folder,
+            watch::set_watch_folder,
+            watch::open_watch_folder
         ])
         .run(tauri::generate_context!())
         .expect("DadReader could not start");

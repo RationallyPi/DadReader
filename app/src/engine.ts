@@ -17,6 +17,25 @@ export interface Doc {
   best_page: number;
 }
 
+/** A document on its own, rather than as a search result. */
+export interface DocInfo {
+  id: number;
+  name: string;
+  folder: string;
+  page_count: number;
+}
+
+/** A library folder. Paths look like "Livestock/Goats"; "" stands for everything. */
+export interface Folder {
+  path: string;
+  documents: number;
+}
+
+export interface Watched {
+  path: string;
+  problem: string | null;
+}
+
 export interface Results {
   same_page: Doc[];
   across_pages: Doc[];
@@ -34,6 +53,7 @@ export interface Progress {
 
 export interface Report {
   added: number;
+  names: string[];
   pages: number;
   duplicates: number;
   unchanged: number;
@@ -42,7 +62,8 @@ export interface Report {
 }
 
 export const stats = () => invoke<Stats>("stats");
-export const search = (query: string) => invoke<Results>("search", { query });
+export const search = (query: string, folder: string) =>
+  invoke<Results>("search", { query, folder });
 export const extracts = (doc: number, pages: number[], query: string) =>
   invoke<Extract[]>("extracts", { doc, pages, query });
 
@@ -61,8 +82,24 @@ export const pageImage = (doc: number, page: number, width: number) =>
 export const pageHits = (doc: number, page: number, query: string) =>
   invoke<PageHits>("page_hits", { doc, page, query });
 
-export function importPaths(paths: string[], onProgress: (p: Progress) => void) {
+export const folders = () => invoke<Folder[]>("folders");
+export const documents = (folder: string) => invoke<DocInfo[]>("documents", { folder });
+// These three answer with the path to show next.
+export const createFolder = (path: string) => invoke<string>("create_folder", { path });
+export const renameFolder = (from: string, to: string) =>
+  invoke<string>("rename_folder", { from, to });
+export const removeFolder = (path: string) => invoke<string>("remove_folder", { path });
+export const moveDocuments = (docs: number[], folder: string) =>
+  invoke<void>("move_documents", { docs, folder });
+export const reveal = (doc: number) => invoke<void>("reveal", { doc });
+
+export const watchNews = () => invoke<Report[]>("watch_news");
+export const watchFolder = () => invoke<Watched>("watch_folder");
+export const setWatchFolder = (path: string) => invoke<void>("set_watch_folder", { path });
+export const openWatchFolder = () => invoke<void>("open_watch_folder");
+
+export function importPaths(paths: string[], folder: string, onProgress: (p: Progress) => void) {
   const progress = new Channel<Progress>();
   progress.onmessage = onProgress;
-  return invoke<Report>("import_paths", { paths, progress });
+  return invoke<Report>("import_paths", { paths, folder, progress });
 }

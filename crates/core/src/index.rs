@@ -120,7 +120,8 @@ impl PageIndex {
         Ok(self.reader.reload()?)
     }
 
-    pub fn search(&self, query: &Query) -> Result<Hits> {
+    /// Searches every document, or only those in `within`.
+    pub fn search(&self, query: &Query, within: Option<&HashSet<i64>>) -> Result<Hits> {
         if query.is_empty() {
             return Ok(Hits::default());
         }
@@ -149,7 +150,9 @@ impl PageIndex {
         });
         let excluded = excluded.transpose()?.unwrap_or_default();
         let mut same_page = same_page?;
-        same_page.retain(|h| !excluded.contains(&h.doc));
+        let wanted =
+            |doc: &i64| !excluded.contains(doc) && within.is_none_or(|docs| docs.contains(doc));
+        same_page.retain(|h| wanted(&h.doc));
         let same_page = group(same_page);
 
         let mut across_pages = Vec::new();
@@ -158,7 +161,7 @@ impl PageIndex {
             for having in by_clause {
                 docs.retain(|d| having.contains(d));
             }
-            docs.retain(|d| !excluded.contains(d));
+            docs.retain(wanted);
             for hit in &same_page {
                 docs.remove(&hit.doc);
             }

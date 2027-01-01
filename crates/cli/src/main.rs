@@ -33,7 +33,12 @@ enum Command {
         /// How many documents to show
         #[arg(long, short = 'n', default_value_t = 10)]
         limit: usize,
+        /// Only look in this folder and the folders inside it
+        #[arg(long, short, default_value = "")]
+        folder: String,
     },
+    /// List the folders in the library
+    Folders,
     /// Show what is in the library
     Stats,
 }
@@ -52,7 +57,17 @@ fn main() -> Result<()> {
     });
     match cli.command {
         Command::Import { paths, threads } => import(&library, &paths, threads),
-        Command::Search { query, limit } => search(&library, &query.join(" "), limit),
+        Command::Search {
+            query,
+            limit,
+            folder,
+        } => search(&library, &query.join(" "), &folder, limit),
+        Command::Folders => {
+            for f in library.folders()? {
+                println!("{} ({})", f.path, f.documents);
+            }
+            Ok(())
+        }
         Command::Stats => {
             let s = library.stats()?;
             println!("{} documents, {} pages", s.documents, s.pages);
@@ -70,7 +85,7 @@ fn import(library: &Library, paths: &[PathBuf], threads: usize) -> Result<()> {
     let live = std::io::stderr().is_terminal();
     let options = ImportOptions {
         threads,
-        cancel: None,
+        ..Default::default()
     };
     let report = library.import(paths, &options, |p| {
         if live {
@@ -99,10 +114,10 @@ fn import(library: &Library, paths: &[PathBuf], threads: usize) -> Result<()> {
     Ok(())
 }
 
-fn search(library: &Library, input: &str, limit: usize) -> Result<()> {
+fn search(library: &Library, input: &str, folder: &str, limit: usize) -> Result<()> {
     let query = Query::parse(input);
     let start = Instant::now();
-    let results = library.search(&query)?;
+    let results = library.search_in(&query, folder)?;
     let took = start.elapsed();
     let pages: usize = results.same_page.iter().map(|d| d.pages.len()).sum();
     println!(

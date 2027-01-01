@@ -64,7 +64,8 @@ jobs:
 
       - name: Open the app and search
         run: |
-          DADREADER_LIBRARY="$PWD/smoke" target/release/bundle/macos/DadReader.app/Contents/MacOS/dadreader-app > app.log 2>&1 &
+          mkdir -p inbox
+          DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" target/release/bundle/macos/DadReader.app/Contents/MacOS/dadreader-app > app.log 2>&1 &
           pid=$!
           sleep 10
           screencapture -x opened.png
@@ -78,8 +79,24 @@ jobs:
             -e 'key code 36' -e 'end tell' || true
           sleep 5
           screencapture -x next-match.png
+          # A PDF put in the watched folder is imported by itself.
+          target/release/examples/make_papers late 1 9
+          cp late/paper-00000.pdf "inbox/Journal on Climate Change.pdf"
+          sleep 8
+          screencapture -x watched.png
           cat app.log
           kill -0 $pid
+          # Right-click a result and choose Open in Finder.
+          brew install cliclick > /dev/null 2>&1 || true
+          cliclick rc:330,300 w:1200 || true
+          screencapture -x menu.png
+          osascript -e 'tell application "System Events"' -e 'key code 125' -e 'delay 0.3' -e 'key code 36' -e 'end tell' || true
+          sleep 4
+          screencapture -x finder.png
+          osascript -e 'tell application "Finder" to get POSIX path of (selection as alias)' || echo "::warning::Finder has nothing selected"
+          kill $pid; sleep 1
+          target/release/dadreader --library "$PWD/smoke" folders | tee folders.txt
+          grep -q "Watchlist (1)" folders.txt
 
       - uses: actions/upload-artifact@v7
         if: always()

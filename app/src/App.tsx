@@ -1,9 +1,14 @@
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Browse } from "./Browse";
 import * as engine from "./engine";
+import { docMenu } from "./menu";
 import { Reader } from "./Reader";
-import type { Doc, Extract, Progress, Report, Results, Stats } from "./engine";
+import { Sidebar } from "./Sidebar";
+import { announce, Toasts, type Toast } from "./Toasts";
+import type { Doc, DocInfo, Extract, Folder, Progress, Report, Results, Stats } from "./engine";
 
 const DOCS_AT_ONCE = 30;
 const EXTRACTS_PER_DOC = 3;
@@ -17,13 +22,28 @@ interface Reading {
   query: string;
 }
 type OpenPage = (reading: Reading) => void;
+type DocMenu = (docs: DocInfo[]) => void;
 
+interface FoundIn {
+  query: string;
+  folder: string;
+  results: Results;
+}
+const keyOf = (f: FoundIn) => JSON.stringify([f.query, f.folder]);
+const nameOf = (folder: string) => folder.slice(folder.lastIndexOf("/") + 1);
+
+let nextToast = 1;
 const count = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
 
 export function App() {
   const [stats, setStats] = useState<Stats>();
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{ query: string; results: Results }>();
+  const [folder, setFolder] = useState("");
+  const [folders, setFolders] = useState<Folder[]>([]);
+  /** Goes up whenever the library changes, so that everything shown is asked for again. */
+  const [version, setVersion] = useState(0);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [found, setFound] = useState<FoundIn>();
   const [progress, setProgress] = useState<Progress>();
   const [report, setReport] = useState<Report>();
   const [error, setError] = useState("");
@@ -32,14 +52,35 @@ export function App() {
   const [closed, setClosed] = useState(false);
   const importing = useRef(false);
 
-  const refreshStats = useCallback(
-    () => engine.stats().then(setStats, (e) => setError(String(e))),
+  const changed = useCallback(() => setVersion((v) => v + 1), []);
+  useEffect(() => {
+    const fail = (e: unknown) => setError(String(e));
+    engine.stats().then(setStats, fail);
+    engine.folders().then(setFolders, fail);
+  }, [version]);
+
+  // Papers that arrive through the watched folder.
+  const [arriving, setArriving] = useState<Progress>();
+  useEffect(() => {
+    const hear = async () => {
+      const news = await engine.watchNews();
+      setArriving(undefined);
+      if (news.length === 0) return;
+      const said = news.flatMap(announce).map((t) => ({ ...t, id: nextToast++ }));
+      setToasts((old) => [...old, ...said].slice(-4));
+      changed();
+    };
+    const progress = listen<Progress>("watch-progress", (e) => setArriving(e.payload));
+    const news = listen("watch-news", () => void hear());
+    void news.then(hear); // Whatever was imported while the window was loading.
+    return () => void Promise.all([progress, news]).then((all) => all.forEach((stop) => stop()));
+  }, [changed]);
+  const closeToast = useCallback(
+    (id: number) => setToasts((old) => old.filter((t) => t.id !== id)),
     [],
   );
-  useEffect(() => void refreshStats(), [refreshStats]);
 
   // Searches as you type. A slow answer to an old search is dropped.
-  const documents = stats?.documents;
   useEffect(() => {
     if (!query.trim()) {
       setFound(undefined);
@@ -47,8 +88,8 @@ export function App() {
     }
     let current = true;
     const timer = setTimeout(() => {
-      engine.search(query).then(
-        (results) => current && setFound({ query, results }),
+      engine.search(query, folder).then(
+        (results) => current && setFound({ query, folder, results }),
         (e) => current && setError(String(e)),
       );
     }, 80);
@@ -56,7 +97,7 @@ export function App() {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, documents]);
+  }, [query, folder, version]);
 
   // Each new search opens its best page. The same search run again, as after an
   // import, leaves the reader where it is.
@@ -68,23 +109,28 @@ export function App() {
       setReading(undefined);
       return;
     }
-    if (found.query === opened.current) return;
+    if (keyOf(found) === opened.current) return;
     const timer = setTimeout(() => {
-      opened.current = found.query;
+      opened.current = keyOf(found);
       setClosed(false);
       setReading({ doc: best, page: best.best_page, query: found.query });
     }, OPEN_AFTER_MS);
     return () => clearTimeout(timer);
   }, [found]);
 
-  const openPage = useCallback((next: Reading) => {
-    opened.current = next.query;
-    setClosed(false);
-    setReading(next);
-  }, []);
+  const openPage = useCallback(
+    (next: Reading) => {
+      opened.current = found ? keyOf(found) : "";
+      setClosed(false);
+      setReading(next);
+    },
+    [found],
+  );
   const anyFound =
     !!found && found.results.same_page.length + found.results.across_pages.length > 0;
-  const split = anyFound && !closed;
+  const split = (anyFound || !!reading) && !closed;
+  const menu = (docs: DocInfo[]) =>
+    docMenu({ docs, folders, onMoved: changed, onError: setError });
 
   const add = useCallback(
     async (paths: string[]) => {
@@ -94,16 +140,16 @@ export function App() {
       setReport(undefined);
       setProgress({ done: 0, total: 0 });
       try {
-        setReport(await engine.importPaths(paths, setProgress));
+        setReport(await engine.importPaths(paths, folder, setProgress));
       } catch (e) {
         setError(String(e));
       } finally {
         importing.current = false;
         setProgress(undefined);
-        void refreshStats();
+        changed();
       }
     },
-    [refreshStats],
+    [folder, changed],
   );
 
   const pick = async (directory: boolean) => {
@@ -131,8 +177,8 @@ export function App() {
           type="search"
           autoFocus
           spellCheck={false}
-          placeholder="Search every page"
-          aria-label="Search every page"
+          placeholder={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
+          aria-label={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -144,19 +190,57 @@ export function App() {
         </button>
       </header>
 
-      <div className={split ? "split" : undefined}>
+      <div className={split ? "body split" : "body"}>
+      <Sidebar
+        folders={folders}
+        total={stats?.documents ?? 0}
+        current={folder}
+        onPick={setFolder}
+        onChanged={(path) => {
+          setError("");
+          setFolder(path);
+          changed();
+        }}
+        onError={setError}
+      />
       <main>
         {error && (
           <p className="notice bad" role="alert">
+            <button className="close" aria-label="Dismiss" onClick={() => setError("")}>
+              ×
+            </button>
             {error}
           </p>
         )}
         {progress && <Importing progress={progress} />}
+        {arriving && arriving.total > 1 && <Importing progress={arriving} />}
         {report && <Imported report={report} onClose={() => setReport(undefined)} />}
         {found ? (
-          <Found key={found.query} query={found.query} results={found.results} reading={closed ? undefined : reading} onOpen={openPage} />
+          <Found
+            key={keyOf(found)}
+            query={found.query}
+            folder={found.folder}
+            results={found.results}
+            reading={closed ? undefined : reading}
+            onOpen={openPage}
+            onMenu={menu}
+            onSearchAll={() => setFolder("")}
+          />
         ) : (
-          stats && !progress && <Welcome stats={stats} />
+          <>
+            {stats && !progress && !folder && <Welcome stats={stats} />}
+            {!!stats?.documents && (
+              <Browse
+                key={folder}
+                folder={folder}
+                version={version}
+                openDoc={closed ? undefined : reading?.doc.id}
+                onOpen={(doc) => openPage({ doc: { ...doc, pages: [], best_page: 1 }, page: 1, query: "" })}
+                onMenu={menu}
+                onError={setError}
+              />
+            )}
+          </>
         )}
       </main>
         {split &&
@@ -173,7 +257,8 @@ export function App() {
             <section className="reader" />
           ))}
       </div>
-      {dragging && <div className="drop">Drop PDFs or folders to add them</div>}
+      <Toasts toasts={toasts} onClose={closeToast} />
+      {dragging && <div className="drop">{folder ? `Drop PDFs or folders to add them to ${nameOf(folder)}` : "Drop PDFs or folders to add them"}</div>}
     </>
   );
 }
@@ -188,13 +273,13 @@ function Welcome({ stats }: { stats: Stats }) {
     );
   }
   return (
-    <div className="welcome">
-      <h1>{count(stats.documents, "document")}</h1>
+    <div className="hint">
       <p>
         {count(stats.pages - stats.blank_pages, "page")} ready to search
-        {stats.blank_pages > 0 && `, ${stats.blank_pages.toLocaleString()} without readable text`}
+        {stats.blank_pages > 0 && `, ${stats.blank_pages.toLocaleString()} without readable text`}.
+        Pick a folder to search only inside it.
       </p>
-      <p className="hint">
+      <p>
         Try <kbd>climate change nepal</kbd> for all the words, <kbd>"climate change"</kbd> for the
         exact phrase, or <kbd>nepal -india</kbd> to leave something out.
       </p>
@@ -241,18 +326,31 @@ function Imported({ report, onClose }: { report: Report; onClose: () => void }) 
 interface Opening {
   reading?: Reading;
   onOpen: OpenPage;
+  onMenu: DocMenu;
 }
 
-function Found({ query, results, ...opening }: { query: string; results: Results } & Opening) {
+interface FoundProps extends FoundIn, Opening {
+  onSearchAll: () => void;
+}
+
+function Found({ query, folder, results, onSearchAll, ...opening }: FoundProps) {
   const { same_page, across_pages } = results;
   const pages = same_page.reduce((n, d) => n + d.pages.length, 0);
   if (same_page.length + across_pages.length === 0) {
-    return <p className="summary">Nothing found for “{query.trim()}”.</p>;
+    return (
+      <>
+        <p className="summary">
+          Nothing found for “{query.trim()}”{folder && ` in ${nameOf(folder)}`}.
+        </p>
+        {folder && <button onClick={onSearchAll}>Search all papers</button>}
+      </>
+    );
   }
   return (
     <>
       <p className="summary">
         {count(pages, "page")} in {count(same_page.length, "document")}
+        {folder && ` in ${nameOf(folder)}`}
       </p>
       <Docs docs={same_page} query={query} {...opening} />
       {across_pages.length > 0 && (
@@ -287,7 +385,7 @@ function fewPages({ pages, best_page }: Doc) {
   return [best_page, ...others].sort((a, b) => a - b);
 }
 
-function DocCard({ doc, query, reading, onOpen }: { doc: Doc; query: string } & Opening) {
+function DocCard({ doc, query, reading, onOpen, onMenu }: { doc: Doc; query: string } & Opening) {
   const [all, setAll] = useState(false);
   const [extracts, setExtracts] = useState<Extract[]>([]);
   useEffect(() => {
@@ -304,7 +402,12 @@ function DocCard({ doc, query, reading, onOpen }: { doc: Doc; query: string } & 
   const hidden = doc.pages.length - EXTRACTS_PER_DOC;
 
   return (
-    <article>
+    <article
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu([doc]);
+      }}
+    >
       <h3>{doc.name}</h3>
       <p className="meta">
         {count(doc.pages.length, "matching page")} of {doc.page_count.toLocaleString()}

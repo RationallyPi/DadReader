@@ -4,6 +4,7 @@
 //! derived from it and can be thrown away and rebuilt at any time.
 
 mod error;
+mod folders;
 mod highlight;
 mod import;
 mod index;
@@ -12,12 +13,15 @@ mod pdf;
 mod query;
 mod store;
 mod text;
+mod watch;
 mod worker;
 
 pub use error::{Error, Result};
+pub use folders::{DocInfo, Folder};
 pub use highlight::PageHits;
 pub use import::{Failure, ImportOptions, ImportReport, Progress};
 pub use library::{DocResult, Library, SearchResults, Stats};
 pub use query::{Atom, Query};
 pub use text::Snippet;
+pub use watch::Watcher;
 pub use worker::{WorkerCommand, serve_pdf_worker};

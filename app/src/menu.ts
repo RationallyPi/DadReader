@@ -1,0 +1,45 @@
+// Right-click menus, drawn by the system.
+import { Menu, type MenuOptions } from "@tauri-apps/api/menu";
+import * as engine from "./engine";
+import type { Folder } from "./engine";
+
+const REVEAL = navigator.userAgent.includes("Mac") ? "Open in Finder" : "Show in Files";
+type Items = NonNullable<MenuOptions["items"]>;
+
+let last: Menu | undefined;
+export async function popup(items: Items) {
+  await last?.close();
+  last = await Menu.new({ items });
+  await last.popup();
+}
+
+interface DocMenu {
+  docs: { id: number; folder: string }[];
+  folders: Folder[];
+  onMoved: () => void;
+  onError: (message: string) => void;
+}
+
+export function docMenu({ docs, folders, onMoved, onError }: DocMenu) {
+  const fail = (e: unknown) => onError(String(e));
+  const moveTo = (path: string) =>
+    engine.moveDocuments(docs.map((d) => d.id), path).then(onMoved, fail);
+  const target = (path: string, text: string) => ({
+    text,
+    enabled: docs.some((d) => d.folder !== path),
+    action: () => void moveTo(path),
+  });
+  const [only] = docs;
+  const items: Items = [];
+  if (only && docs.length === 1) {
+    items.push({ text: REVEAL, action: () => void engine.reveal(only.id).catch(fail) });
+  }
+  items.push({
+    text: docs.length > 1 ? `Move ${docs.length} papers to` : "Move to",
+    items: [
+      ...folders.map((f) => target(f.path, f.path.replaceAll("/", " › "))),
+      target("", "No folder"),
+    ],
+  });
+  popup(items).catch(fail);
+}

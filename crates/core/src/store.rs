@@ -1,13 +1,19 @@
 //! The library database: documents, their page text, and what has been imported.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{Error, Result};
 
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
+/// Added in format 2. Folders are listed here so that empty ones are remembered too.
+const FOLDERS: &str = "
+CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+INSERT INTO folders SELECT DISTINCT folder FROM docs WHERE folder <> '';
+";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
 
@@ -76,9 +82,12 @@ impl Store {
         if found > FORMAT {
             return Err(Error::NewerLibrary { found });
         }
-        if found == 0 {
+        if found < FORMAT {
             let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA)?;
+            if found == 0 {
+                tx.execute_batch(SCHEMA)?;
+            }
+            tx.execute_batch(FOLDERS)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }
@@ -141,6 +150,38 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Where documents with these contents were imported from.
+    pub fn source_paths(&self, hash: &str) -> Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT path FROM sources WHERE hash = ?1")?;
+        let rows = q.query_map([hash], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn failed_paths(&self) -> Result<HashSet<String>> {
+        let mut q = self.conn.prepare("SELECT path FROM failures")?;
+        let rows = q.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn setting(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings VALUES (?1, ?2)",
+            [name, value],
+        )?;
+        Ok(())
+    }
+
     pub fn unindexed(&self) -> Result<Vec<i64>> {
         let mut q = self.conn.prepare("SELECT id FROM docs WHERE indexed = 0")?;
         let rows = q.query_map([], |r| r.get(0))?;
@@ -169,12 +210,21 @@ pub fn insert_doc(tx: &Transaction, doc: &NewDoc) -> Result<i64> {
         blank as i64
     ])?;
     let id = tx.last_insert_rowid();
+    if !doc.folder.is_empty() {
+        insert_folder(tx, &doc.folder)?;
+    }
     let mut insert = tx.prepare_cached("INSERT INTO pages (key, text) VALUES (?1, ?2)")?;
     for (i, text) in doc.pages.iter().enumerate() {
         insert.execute(params![id * PAGE_SPAN + i as i64 + 1, text])?;
     }
     insert_source(tx, &doc.source)?;
     Ok(id)
+}
+
+pub fn insert_folder(tx: &Transaction, path: &str) -> Result<()> {
+    tx.prepare_cached("INSERT OR IGNORE INTO folders VALUES (?1)")?
+        .execute([path])?;
+    Ok(())
 }
 
 pub fn insert_source(tx: &Transaction, s: &Source) -> Result<()> {
