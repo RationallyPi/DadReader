@@ -166,6 +166,15 @@ mark {
   padding: 14px;
   background: light-dark(#e9e6e1, #121110);
 }
+.sheets {
+  cursor: grab;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sheets.dragging {
+  cursor: grabbing;
+}
 .sheet {
   position: relative;
   width: var(--w);

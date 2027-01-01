@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import * as engine from "./engine";
 import type { Doc, PageHits } from "./engine";
 import { useZoom } from "./zoom";
@@ -55,6 +55,28 @@ export function Reader({ doc, page, query, onPage }: Props) {
       now = Number((sheet as HTMLElement).dataset.page ?? now);
     }
     setVisible(now);
+  };
+
+  // Hold the left button and move to push the page around.
+  const grip = useRef({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const grab = (e: PointerEvent<HTMLDivElement>) => {
+    const pane = e.currentTarget;
+    const box = pane.getBoundingClientRect();
+    const onScrollbar =
+      e.clientX >= box.left + pane.clientWidth || e.clientY >= box.top + pane.clientHeight;
+    // Touch screens already scroll by dragging.
+    if (e.button !== 0 || e.ctrlKey || e.pointerType === "touch" || onScrollbar) return;
+    e.preventDefault();
+    pane.focus({ preventScroll: true });
+    pane.setPointerCapture(e.pointerId);
+    grip.current = { x: pane.scrollLeft + e.clientX, y: pane.scrollTop + e.clientY };
+    setDragging(true);
+  };
+  const drag = (e: PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    e.currentTarget.scrollLeft = grip.current.x - e.clientX;
+    e.currentTarget.scrollTop = grip.current.y - e.clientY;
   };
 
   const previous = doc.pages.findLast((p) => p < visible);
@@ -144,7 +166,15 @@ export function Reader({ doc, page, query, onPage }: Props) {
           {error}
         </p>
       )}
-      <div className="sheets" ref={sheets} onScroll={onScroll} tabIndex={0}>
+      <div
+        className={dragging ? "sheets dragging" : "sheets"}
+        ref={sheets}
+        onScroll={onScroll}
+        onPointerDown={grab}
+        onPointerMove={drag}
+        onLostPointerCapture={() => setDragging(false)}
+        tabIndex={0}
+      >
         {ready &&
           sizes.map(([w, h], i) => (
             <Sheet
