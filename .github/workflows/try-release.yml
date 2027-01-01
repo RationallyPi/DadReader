@@ -1,0 +1,68 @@
+# Installs the published app the way a person would, and reports whether it opens.
+name: Try the release
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub machine to use (xcode-27 is macOS 27)
+        default: xcode-27
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Install from the public link
+        run: |
+          sw_vers; spctl --status || true
+          curl -sSfL -o DadReader.dmg https://github.com/RationallyPi/DadReader/releases/latest/download/DadReader.dmg
+          hdiutil attach -nobrowse -mountpoint "$PWD/disk" DadReader.dmg
+          ls -la disk
+          cp -R disk/DadReader.app /Applications/
+          codesign -dv --verbose=4 /Applications/DadReader.app 2>&1 || true
+          codesign --verify --deep --strict --verbose=2 /Applications/DadReader.app 2>&1 || true
+          plutil -p /Applications/DadReader.app/Contents/Info.plist
+
+      - name: Open it as a downloaded app
+        run: |
+          xattr -r -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" /Applications/DadReader.app
+          spctl --assess --type execute --verbose=4 /Applications/DadReader.app 2>&1 || true
+          open /Applications/DadReader.app 2>&1 || true
+          sleep 12
+          screencapture -x 1-downloaded.png
+          pgrep -fl dadreader-app || echo "NOT RUNNING"
+          pkill -f dadreader-app || true
+          osascript -e 'tell application "System Events" to key code 53' || true
+
+      - name: Open it once allowed
+        run: |
+          xattr -d -r com.apple.quarantine /Applications/DadReader.app
+          open /Applications/DadReader.app 2>&1 || true
+          sleep 12
+          screencapture -x 2-allowed.png
+          pgrep -fl dadreader-app || echo "NOT RUNNING"
+          find "$HOME/Library/Application Support/io.github.rationallypi.dadreader" -maxdepth 2 || true
+
+      - name: Run it directly, to see any error
+        run: |
+          pkill -f dadreader-app || true; sleep 2
+          /Applications/DadReader.app/Contents/MacOS/dadreader-app > direct.log 2>&1 &
+          pid=$!; sleep 8
+          kill -0 $pid && echo "RUNNING" || { wait $pid; echo "EXITED with $?"; }
+          cat direct.log
+
+      - name: Crash reports and system messages
+        if: always()
+        run: |
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -iname '*dadreader*' 2>/dev/null | while read -r f; do echo "== $f"; head -c 12000 "$f"; done
+          log show --last 3m --style compact --predicate 'eventMessage CONTAINS[c] "dadreader" AND (process == "syspolicyd" OR process == "amfid" OR process == "kernel" OR process == "taskgated-helper" OR process == "CoreServicesUIAgent" OR process == "launchd")' | cut -c1-400 | tail -60
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: try-release-${{ inputs.runner }}
+          path: "*.png"
