@@ -263,8 +263,15 @@ fn opens_a_library_from_before_folders() {
     drop(shelves(&dir));
     let path = dir.path().join("library/library.db");
     let db = rusqlite::Connection::open(path).unwrap();
-    db.execute_batch("DROP TABLE folders; DROP TABLE settings; PRAGMA user_version = 1;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TRIGGER folders_added; DROP TRIGGER folders_deleted;
+         DROP VIEW live; DROP TABLE emphasis;
+         DROP TRIGGER docs_added; DROP TRIGGER docs_changed; DROP TRIGGER docs_deleted;
+         DROP TABLE changes;
+         ALTER TABLE docs DROP COLUMN removed_at; ALTER TABLE docs DROP COLUMN styled;
+         DROP TABLE folders; DROP TABLE settings; PRAGMA user_version = 1;",
+    )
+    .unwrap();
     drop(db);
     let library = open(&dir);
     assert_eq!(folders(&library).len(), 5);

@@ -11,6 +11,17 @@ Everything stays on your computer.
   folder to rename or remove it, and right-click papers to move them. Folders exist only in the library; your
   own files are never moved.
 - **Zoom:** Ctrl or Cmd with the scroll wheel, or pinch on a trackpad. Hold the left button to drag the page around.
+- **Order of results:** pages with your words in a heading come first, then bold text. Papers that only mention
+  them in their references come last.
+- **Find in this paper:** the box above an open paper (Ctrl or Cmd+F) searches only that paper. Ctrl or
+  Cmd+Shift+F goes to the library search.
+- **Split screen:** read two papers side by side. Papers open on the side you clicked last.
+- **Remove from library:** right-click a paper. It can be restored from **Recently removed** for 30 days. Your own
+  files are never deleted.
+- **Refresh (↻):** finds papers whose original files were deleted, and asks before removing them. It only looks at
+  file names and sizes, so it is quick.
+- **Where the library is kept:** see **About**, where you can also move it, for example to iCloud Drive. Use it on
+  one computer at a time.
 - **Update** installs the newest release and restarts the app.
 - **Open in Finder:** right-click a paper to see the file it came from.
 - **Watchlist folder:** PDFs put in `Documents/DadReader Watchlist` are added by themselves, also the ones that

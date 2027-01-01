@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::pdf::{self, Letters, PdfError};
+use crate::pdf::{self, Letters, PageText, PdfError};
 
 const TIME_LIMIT: Duration = Duration::from_secs(180);
 /// Replaced after this many requests, to give back memory MuPDF has cached.
@@ -49,14 +49,16 @@ enum Want {
 
 type Answer = (Result<Value, String>, Vec<u8>);
 
-/// The document last used, so that turning its pages does not reopen it.
-type Open = Option<(PathBuf, Document)>;
+/// The documents last used, newest last, so that turning their pages does not reopen them.
+type Open = Vec<(PathBuf, Document)>;
+/// Two can be read side by side.
+const KEEP_OPEN: usize = 2;
 
 /// The worker's side: answer requests until the app closes the pipe or exits.
 pub fn serve_pdf_worker() -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
-    let mut open = None;
+    let mut open = Open::new();
     while let Ok(request) = receive(&mut input) {
         let (json, bytes) = answer(&serde_json::from_slice(&request)?, &mut open);
         send(&mut output, &serde_json::to_vec(&json)?)?;
@@ -73,15 +75,17 @@ fn answer(request: &Request, open: &mut Open) -> Answer {
 }
 
 fn try_answer(request: &Request, open: &mut Open) -> Result<(Value, Vec<u8>), PdfError> {
-    let doc = match open {
-        Some((path, doc)) if *path == request.path => doc,
-        _ => {
-            *open = None;
-            &mut open
-                .insert((request.path.clone(), pdf::open(&request.path)?))
-                .1
+    let this = match open.iter().position(|(path, _)| *path == request.path) {
+        Some(i) => open.remove(i),
+        None => {
+            if open.len() == KEEP_OPEN {
+                open.remove(0);
+            }
+            (request.path.clone(), pdf::open(&request.path)?)
         }
     };
+    open.push(this);
+    let doc = &open[open.len() - 1].1;
     let json = |v: serde_json::Result<Value>| v.map_err(|e| PdfError::Unreadable(e.to_string()));
     Ok(match request.want {
         Want::Text => (json(serde_json::to_value(pdf::text(doc)?))?, vec![]),
@@ -116,8 +120,8 @@ impl PdfReader {
         }
     }
 
-    /// Raw text of every page.
-    pub fn text(&mut self, path: &Path) -> Result<Vec<String>, String> {
+    /// Raw text of every page, and what stands out on it.
+    pub fn text(&mut self, path: &Path) -> Result<Vec<PageText>, String> {
         Ok(self.ask(path, Want::Text)?.0)
     }
 
@@ -143,7 +147,7 @@ impl PdfReader {
             want,
         };
         let (json, bytes) = match self.command.clone() {
-            None => answer(&request, &mut None),
+            None => answer(&request, &mut Open::new()),
             Some(command) => self.send_to_process(&command, &request)?,
         };
         let value = serde_json::from_value(json?).map_err(|e| e.to_string())?;

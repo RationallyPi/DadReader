@@ -1,12 +1,13 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
 import * as engine from "./engine";
-import type { Watched } from "./engine";
+import type { Progress, Watched } from "./engine";
 
 interface Props {
   /** Goes up whenever the library changes. */
   version: number;
   onClose: () => void;
+  onChanged: () => void;
   onError: (message: string) => void;
 }
 
@@ -15,7 +16,7 @@ const size = (bytes: number) =>
 const day = (seconds: number) =>
   new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
 
-export function About({ version, onClose, onError }: Props) {
+export function About({ version, onClose, onChanged, onError }: Props) {
   const [about, setAbout] = useState<engine.About>();
   const box = useRef<HTMLDialogElement>(null);
   useEffect(() => box.current!.showModal(), []);
@@ -83,6 +84,14 @@ export function About({ version, onClose, onError }: Props) {
           </>
         )}
 
+        {library && (
+          <Place
+            home={library.home}
+            problem={about.copy_problem}
+            onError={onError}
+            onMoved={onChanged}
+          />
+        )}
         <Watch onError={onError} />
 
         <h2>Searching</h2>
@@ -104,9 +113,56 @@ export function About({ version, onClose, onError }: Props) {
           </dt>
           <dd>leaves out papers that mention India</dd>
         </dl>
+        <p>
+          Pages with your words in a heading come first, then bold text. Papers that only mention
+          them in their references come last.
+        </p>
         <p className="meta">Free software (AGPL). Source: github.com/RationallyPi/DadReader</p>
       </div>
     </dialog>
+  );
+}
+
+interface PlaceProps {
+  home: string;
+  problem: string | null;
+  onMoved: () => void;
+  onError: (message: string) => void;
+}
+
+function Place({ home, problem, onMoved, onError }: PlaceProps) {
+  const [moving, setMoving] = useState<Progress>();
+  const fail = (e: unknown) => onError(String(e));
+  const move = async () => {
+    const path = await open({ directory: true, title: "Where should the library be kept?" });
+    if (!path) return;
+    setMoving({ done: 0, total: 0 });
+    try {
+      await engine.moveLibrary(path, setMoving);
+      onMoved();
+    } finally {
+      setMoving(undefined);
+    }
+  };
+  return (
+    <>
+      <h2>Where your library is kept</h2>
+      <p>
+        Holds DadReader's copy of every PDF. In a folder of your choice, such as one in iCloud
+        Drive, it also gets a copy of your folders and page texts after every change, so the whole
+        library can be opened on another Mac. Use it on one Mac at a time.
+      </p>
+      <p className="path">{home}</p>
+      {problem && <p className="bad">The copy there is out of date: {problem}</p>}
+      <p className="buttons">
+        <button onClick={() => engine.openLibrary().catch(fail)}>Open folder</button>
+        <button disabled={!!moving} onClick={() => void move().catch(fail)}>
+          {moving
+            ? `Moving ${moving.done.toLocaleString()} of ${moving.total.toLocaleString()}…`
+            : "Move or open another…"}
+        </button>
+      </p>
+    </>
   );
 }
 

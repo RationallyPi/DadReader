@@ -7,8 +7,8 @@ use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::Column;
 use tantivy::directory::MmapDirectory;
 use tantivy::query::{
-    BooleanQuery, ConstScoreQuery, Occur, PhraseQuery, Query as TantivyQuery, TermQuery,
-    TermSetQuery,
+    BooleanQuery, BoostQuery, ConstScoreQuery, FuzzyTermQuery, Occur, PhraseQuery,
+    Query as TantivyQuery, TermQuery, TermSetQuery,
 };
 use tantivy::schema::{
     FAST, Field, INDEXED, IndexRecordOption, Schema, TextFieldIndexing, TextOptions,
@@ -19,13 +19,16 @@ use tantivy::{
 };
 
 use crate::query::{Atom, Query};
-use crate::text::{exact_analyzer, reference_pages, stem_analyzer};
+use crate::text::{Page, exact_analyzer, references, stem_analyzer};
 use crate::{Error, Result};
 
 /// Bump to have every library rebuild its index on next open.
-pub const VERSION: u32 = 2;
-/// How much a match in a list of references counts, next to one in the text.
-const REFERENCES_WEIGHT: f32 = 0.2;
+pub const VERSION: u32 = 3;
+/// How much more a match counts for also being in a heading, or in bold.
+const HEADING_BOOST: f32 = 2.0;
+const BOLD_BOOST: f32 = 0.5;
+/// Added when the headings of a page have everything searched for, as a fitting title does.
+const ALL_IN_HEADINGS: f32 = 8.0;
 const WRITER_MEMORY: usize = 256 << 20;
 
 pub struct PageIndex {
@@ -39,6 +42,14 @@ struct Fields {
     doc: Field,
     page: Field,
     references: Field,
+    text: Words,
+    headings: Words,
+    bold: Words,
+}
+
+/// The same text twice: as stems, and as written.
+#[derive(Clone, Copy)]
+struct Words {
     stem: Field,
     exact: Field,
 }
@@ -48,6 +59,8 @@ pub struct PageHit {
     pub doc: i64,
     pub page: i64,
     pub score: f32,
+    /// Only the page's list of references matches.
+    pub references: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +69,8 @@ pub struct DocHit {
     pub score: f32,
     /// Matching page numbers, in reading order.
     pub pages: Vec<i64>,
+    /// Those of them where only the list of references matches.
+    pub reference_pages: Vec<i64>,
     /// The page that matches best.
     pub best_page: i64,
 }
@@ -78,15 +93,23 @@ impl PageIndex {
                     .set_index_option(record),
             )
         };
-        let fields = Fields {
-            doc: schema.add_u64_field("doc", FAST | INDEXED),
-            page: schema.add_u64_field("page", FAST),
-            references: schema.add_bool_field("references", FAST),
-            stem: schema.add_text_field("stem", text("stem", IndexRecordOption::WithFreqs)),
+        let doc = schema.add_u64_field("doc", FAST | INDEXED);
+        let page = schema.add_u64_field("page", FAST);
+        let references = schema.add_bool_field("references", FAST);
+        let mut words = |stem, exact| Words {
+            stem: schema.add_text_field(stem, text("stem", IndexRecordOption::WithFreqs)),
             exact: schema.add_text_field(
-                "exact",
+                exact,
                 text("exact", IndexRecordOption::WithFreqsAndPositions),
             ),
+        };
+        let fields = Fields {
+            doc,
+            page,
+            references,
+            text: words("stem", "exact"),
+            headings: words("heading_stem", "heading_exact"),
+            bold: words("bold_stem", "bold_exact"),
         };
         std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
         let directory = MmapDirectory::open(dir).map_err(tantivy::TantivyError::from)?;
@@ -126,7 +149,15 @@ impl PageIndex {
             return Ok(Hits::default());
         }
         let searcher = self.reader.searcher();
-        let whole = self.combine(Occur::Must, &query.clauses);
+        let whole = self.combine(Occur::Must, &query.clauses, self.fields.text, true);
+        let in_headings = self.combine(Occur::Must, &query.clauses, self.fields.headings, false);
+        let whole = BooleanQuery::new(vec![
+            (Occur::Must, Box::new(whole) as Box<dyn TantivyQuery>),
+            (
+                Occur::Should,
+                Box::new(ConstScoreQuery::new(Box::new(in_headings), ALL_IN_HEADINGS)),
+            ),
+        ]);
         // Everything that can be asked independently is asked at the same time.
         let (same_page, excluded, by_clause) = std::thread::scope(|s| {
             let excluded = (!query.exclude.is_empty())
@@ -170,7 +201,7 @@ impl PageIndex {
                     docs.iter()
                         .map(|d| Term::from_field_u64(self.fields.doc, *d as u64)),
                 );
-                let any = self.combine(Occur::Should, &query.clauses);
+                let any = self.combine(Occur::Should, &query.clauses, self.fields.text, true);
                 let pages = BooleanQuery::new(vec![
                     (
                         Occur::Must,
@@ -188,31 +219,85 @@ impl PageIndex {
     }
 
     fn docs_with(&self, searcher: &Searcher, atoms: &[Atom]) -> Result<HashSet<i64>> {
-        Ok(searcher.search(&self.any_of(atoms), &Docs)?)
+        Ok(searcher.search(&self.any_of(atoms, self.fields.text, false), &Docs)?)
     }
 
-    fn combine(&self, occur: Occur, clauses: &[Vec<Atom>]) -> BooleanQuery {
-        BooleanQuery::new(clauses.iter().map(|c| (occur, self.any_of(c))).collect())
+    /// Pages of one document that match the whole search or, if none does, any part of it.
+    pub fn find_in(&self, doc: i64, query: &Query) -> Result<Vec<i64>> {
+        if query.is_empty() {
+            return Ok(vec![]);
+        }
+        let searcher = self.reader.searcher();
+        for occur in [Occur::Must, Occur::Should] {
+            let only = Term::from_field_u64(self.fields.doc, doc as u64);
+            let pages = BooleanQuery::new(vec![
+                (
+                    Occur::Must,
+                    Box::new(TermQuery::new(only, IndexRecordOption::Basic)),
+                ),
+                (
+                    Occur::Must,
+                    Box::new(self.combine(occur, &query.clauses, self.fields.text, false)),
+                ),
+            ]);
+            if let Some(found) = group(searcher.search(&pages, &Pages)?).pop() {
+                return Ok(found.pages);
+            }
+        }
+        Ok(vec![])
     }
 
-    fn any_of(&self, atoms: &[Atom]) -> Box<dyn TantivyQuery> {
-        match atoms {
-            [one] => self.atom(one),
-            many => Box::new(BooleanQuery::new(
-                many.iter().map(|a| (Occur::Should, self.atom(a))).collect(),
-            )),
+    fn combine(
+        &self,
+        occur: Occur,
+        clauses: &[Vec<Atom>],
+        words: Words,
+        rank: bool,
+    ) -> BooleanQuery {
+        BooleanQuery::new(
+            clauses
+                .iter()
+                .map(|c| (occur, self.any_of(c, words, rank)))
+                .collect(),
+        )
+    }
+
+    /// `rank` also looks at headings and bold text. They are part of the page's text,
+    /// so that changes which page comes first but never what is found.
+    fn any_of(&self, atoms: &[Atom], words: Words, rank: bool) -> Box<dyn TantivyQuery> {
+        let mut any: Vec<(Occur, Box<dyn TantivyQuery>)> = Vec::new();
+        for atom in atoms {
+            any.push((Occur::Should, self.atom(atom, words)));
+            if rank {
+                for (words, boost) in [
+                    (self.fields.headings, HEADING_BOOST),
+                    (self.fields.bold, BOLD_BOOST),
+                ] {
+                    let boosted = BoostQuery::new(self.atom(atom, words), boost);
+                    any.push((Occur::Should, Box::new(boosted)));
+                }
+            }
+        }
+        match any.len() {
+            1 => any.remove(0).1,
+            _ => Box::new(BooleanQuery::new(any)),
         }
     }
 
-    fn atom(&self, atom: &Atom) -> Box<dyn TantivyQuery> {
+    fn atom(&self, atom: &Atom, fields: Words) -> Box<dyn TantivyQuery> {
         let term = |field, word: &str| Term::from_field_text(field, word);
         let single = |t| Box::new(TermQuery::new(t, IndexRecordOption::WithFreqs));
         match atom {
-            Atom::Word { stem, .. } => single(term(self.fields.stem, stem)),
+            Atom::Word { stem, .. } => single(term(fields.stem, stem)),
+            Atom::Prefix(start) => Box::new(FuzzyTermQuery::new_prefix(
+                term(fields.exact, start),
+                0,
+                false,
+            )),
             Atom::Phrase(words) => match words.as_slice() {
-                [one] => single(term(self.fields.exact, one)),
+                [one] => single(term(fields.exact, one)),
                 many => Box::new(PhraseQuery::new(
-                    many.iter().map(|w| term(self.fields.exact, w)).collect(),
+                    many.iter().map(|w| term(fields.exact, w)).collect(),
                 )),
             },
         }
@@ -226,23 +311,46 @@ pub struct Writer {
 
 impl Writer {
     /// Replaces whatever the index holds for this document.
-    pub fn put(&self, doc: i64, pages: &[String]) -> Result<()> {
-        self.inner
-            .delete_term(Term::from_field_u64(self.fields.doc, doc as u64));
-        let references = reference_pages(pages);
-        for (i, text) in pages.iter().enumerate() {
-            if text.is_empty() {
-                continue;
+    pub fn put(&self, doc: i64, pages: &[Page]) -> Result<()> {
+        self.delete(doc);
+        for (i, (page, references)) in pages.iter().zip(references(pages)).enumerate() {
+            let body = &page.text[..references.unwrap_or(page.text.len())];
+            if !body.trim().is_empty() {
+                let mut entry = self.entry(doc, i, body, false);
+                for (words, text) in [
+                    (self.fields.headings, &page.headings),
+                    (self.fields.bold, &page.bold),
+                ] {
+                    // Separate lines, so that no phrase runs from one into the next.
+                    for line in text.lines() {
+                        entry.add_text(words.stem, line);
+                        entry.add_text(words.exact, line);
+                    }
+                }
+                self.inner.add_document(entry)?;
             }
-            let mut entry = TantivyDocument::default();
-            entry.add_u64(self.fields.doc, doc as u64);
-            entry.add_u64(self.fields.page, i as u64 + 1);
-            entry.add_bool(self.fields.references, references[i]);
-            entry.add_text(self.fields.stem, text);
-            entry.add_text(self.fields.exact, text);
-            self.inner.add_document(entry)?;
+            if references.is_some() {
+                // All of the page, to still find words that are partly above the list.
+                self.inner
+                    .add_document(self.entry(doc, i, &page.text, true))?;
+            }
         }
         Ok(())
+    }
+
+    fn entry(&self, doc: i64, index: usize, text: &str, references: bool) -> TantivyDocument {
+        let mut entry = TantivyDocument::default();
+        entry.add_u64(self.fields.doc, doc as u64);
+        entry.add_u64(self.fields.page, index as u64 + 1);
+        entry.add_bool(self.fields.references, references);
+        entry.add_text(self.fields.text.stem, text);
+        entry.add_text(self.fields.text.exact, text);
+        entry
+    }
+
+    pub fn delete(&self, doc: i64) {
+        self.inner
+            .delete_term(Term::from_field_u64(self.fields.doc, doc as u64));
     }
 
     pub fn commit(&mut self) -> Result<()> {
@@ -256,7 +364,8 @@ impl Writer {
     }
 }
 
-/// Group pages by document, best document first.
+/// Group pages by document, best document first. Documents that only match in their
+/// references come after all others.
 fn group(hits: Vec<PageHit>) -> Vec<DocHit> {
     let mut docs: HashMap<i64, Vec<PageHit>> = HashMap::new();
     for hit in hits {
@@ -265,21 +374,47 @@ fn group(hits: Vec<PageHit>) -> Vec<DocHit> {
     let mut out: Vec<DocHit> = docs
         .into_iter()
         .map(|(doc, mut pages)| {
+            pages.sort_unstable_by(|a, b| {
+                (a.references.cmp(&b.references))
+                    .then(b.score.total_cmp(&a.score))
+                    .then(a.page.cmp(&b.page))
+            });
+            let best = pages[0];
             // A document's three best pages decide its rank, so long books don't win on bulk.
-            pages.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.page.cmp(&b.page)));
-            let score = pages.iter().take(3).map(|p| p.score).sum();
-            let best_page = pages[0].page;
-            let mut pages: Vec<i64> = pages.iter().map(|p| p.page).collect();
-            pages.sort_unstable();
+            let score = pages
+                .iter()
+                .filter(|p| p.references == best.references)
+                .take(3)
+                .map(|p| p.score)
+                .sum();
+            // A page can match both above and inside its list of references.
+            let text: HashSet<i64> = pages
+                .iter()
+                .filter(|p| !p.references)
+                .map(|p| p.page)
+                .collect();
+            let mut numbers: Vec<i64> = pages.iter().map(|p| p.page).collect();
+            numbers.sort_unstable();
+            numbers.dedup();
             DocHit {
                 doc,
                 score,
-                pages,
-                best_page,
+                reference_pages: numbers
+                    .iter()
+                    .filter(|p| !text.contains(p))
+                    .copied()
+                    .collect(),
+                pages: numbers,
+                best_page: best.page,
             }
         })
         .collect();
-    out.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.doc.cmp(&b.doc)));
+    let only_references = |d: &DocHit| d.reference_pages.len() == d.pages.len();
+    out.sort_unstable_by(|a, b| {
+        (only_references(a).cmp(&only_references(b)))
+            .then(b.score.total_cmp(&a.score))
+            .then(a.doc.cmp(&b.doc))
+    });
     out
 }
 
@@ -319,14 +454,11 @@ impl SegmentCollector for SegmentPages {
     type Fruit = Vec<PageHit>;
 
     fn collect(&mut self, entry: DocId, score: Score) {
-        let weight = match self.references.first(entry) {
-            Some(true) => REFERENCES_WEIGHT,
-            _ => 1.0,
-        };
         self.hits.push(PageHit {
             doc: self.doc.first(entry).unwrap_or(0) as i64,
             page: self.page.first(entry).unwrap_or(0) as i64,
-            score: score * weight,
+            score,
+            references: self.references.first(entry).unwrap_or(false),
         });
     }
 

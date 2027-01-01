@@ -7,9 +7,10 @@ export interface Toast {
   id: number;
   text: string;
   bad?: boolean;
+  undo?: () => void;
 }
 
-const papers = (n: number) => (n === 1 ? "1 paper" : `${n.toLocaleString()} papers`);
+export const papers = (n: number) => (n === 1 ? "1 paper" : `${n.toLocaleString()} papers`);
 
 export type News = Omit<Toast, "id">;
 
@@ -77,6 +78,17 @@ function Card({ toast, onClose }: { toast: Toast; onClose: (id: number) => void 
   return (
     <div className={toast.bad ? "toast bad" : "toast"}>
       <span>{toast.text}</span>
+      {toast.undo && (
+        <button
+          className="undo"
+          onClick={() => {
+            toast.undo!();
+            onClose(toast.id);
+          }}
+        >
+          Undo
+        </button>
+      )}
       <button className="close" aria-label="Dismiss" onClick={() => onClose(toast.id)}>
         ×
       </button>

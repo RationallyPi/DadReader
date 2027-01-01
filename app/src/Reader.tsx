@@ -9,16 +9,63 @@ interface Props {
   doc: Doc;
   /** The page to show. Changes when another result is picked. */
   page: number;
+  /** The library search that led here. */
   query: string;
   onPage: (page: number) => void;
+  /** With two papers open, keys go to the active one. */
+  active: boolean;
+  onActive: () => void;
+  /** Given when there are two, to close this one. */
+  onClose?: () => void;
 }
 
-export function Reader({ doc, page, query, onPage }: Props) {
+/** What was typed into the paper's own search box, and the pages it is on. */
+interface Finding {
+  text: string;
+  pages: number[];
+}
+
+const FIND_AFTER_MS = 120;
+
+export function Reader({ doc, page, query: searched, onPage, active, onActive, onClose }: Props) {
   const [sizes, setSizes] = useState<[number, number][]>();
   const [error, setError] = useState("");
   const [visible, setVisible] = useState(page);
   const sheets = useRef<HTMLDivElement>(null);
-  const { percent, pixels, zoomBy, zoomTo } = useZoom(sheets, MARGIN);
+  const { percent, pixels, zoomBy, zoomTo } = useZoom(sheets, MARGIN, active);
+
+  // The paper's own search, while there is one, takes the place of the library's.
+  const [typed, setTyped] = useState("");
+  const [finding, setFinding] = useState<Finding>();
+  const findBox = useRef<HTMLInputElement>(null);
+  const query = finding?.text ?? searched;
+  const typing = !!finding;
+  const matches = finding?.pages ?? doc.pages;
+  const now = useRef({ visible, onPage });
+  now.current = { visible, onPage };
+  useEffect(() => {
+    let current = true;
+    const text = typed.trim() ? typed : "";
+    const timer = setTimeout(
+      async () => {
+        const pages = text ? await engine.findIn(doc.id, text) : [];
+        if (!current) return;
+        const { visible, onPage } = now.current;
+        setFinding((was) => {
+          if (!text && !was) return was;
+          return text ? { text, pages } : undefined;
+        });
+        if (text) onPage(pages.find((p) => p >= visible) ?? pages[0] ?? visible);
+      },
+      text ? FIND_AFTER_MS : 0,
+    );
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [doc.id, typed]);
+  // A new library search takes over again.
+  useEffect(() => setTyped(""), [searched]);
 
   useEffect(() => {
     engine.pageSizes(doc.id).then(setSizes, (e) => setError(String(e)));
@@ -37,14 +84,14 @@ export function Reader({ doc, page, query, onPage }: Props) {
       pane.scrollTop = sheet.offsetTop - pane.offsetTop - MARGIN + Math.max(0, down);
     };
     show(0);
-    engine.pageHits(doc.id, page, query).then(
+    engine.pageHits(doc.id, page, query, typing).then(
       (hits) => current && hits.focus && show(hits.focus[1]),
       () => {},
     );
     return () => {
       current = false;
     };
-  }, [ready, doc.id, page, query]);
+  }, [ready, doc.id, page, query, typing]);
 
   const onScroll = () => {
     const pane = sheets.current!;
@@ -79,9 +126,9 @@ export function Reader({ doc, page, query, onPage }: Props) {
     e.currentTarget.scrollTop = grip.current.y - e.clientY;
   };
 
-  const previous = doc.pages.findLast((p) => p < visible);
-  const next = doc.pages.find((p) => p > visible);
-  const position = doc.pages.indexOf(visible);
+  const previous = matches.findLast((p) => p < visible);
+  const next = matches.find((p) => p > visible);
+  const position = matches.indexOf(visible);
 
   // Going to the page last asked for must still scroll there after wandering off.
   const go = useCallback(
@@ -94,7 +141,13 @@ export function Reader({ doc, page, query, onPage }: Props) {
   );
 
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        findBox.current?.select();
+        return;
+      }
       const typing = e.target instanceof HTMLInputElement;
       // From the search box, Enter steps through matches as in a browser's find bar.
       if (typing && e.key === "Enter") {
@@ -108,15 +161,32 @@ export function Reader({ doc, page, query, onPage }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [previous, next, go]);
+  }, [active, previous, next, go]);
 
   return (
-    <section className="reader" aria-label={doc.name}>
+    <section
+      className={active && onClose ? "reader active" : "reader"}
+      aria-label={doc.name}
+      onPointerDownCapture={onActive}
+      onFocusCapture={onActive}
+    >
       <div className="toolbar">
         <span className="title" title={doc.name}>
           {doc.name}
         </span>
-        {doc.pages.length > 0 && (
+        <input
+          ref={findBox}
+          type="search"
+          className="find"
+          spellCheck={false}
+          placeholder="Find in this paper"
+          aria-label="Find in this paper"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setTyped("")}
+        />
+        {finding && matches.length === 0 && <span role="status">No matches</span>}
+        {matches.length > 0 && (
           <span className="group">
             <button
               title="Previous match"
@@ -128,8 +198,8 @@ export function Reader({ doc, page, query, onPage }: Props) {
             </button>
             <span role="status">
               {position >= 0
-                ? `Match ${position + 1} of ${doc.pages.length}`
-                : `${doc.pages.length} matches`}
+                ? <><span className="word">Match </span>{position + 1} of {matches.length}</>
+                : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
             </span>
             <button
               title="Next match"
@@ -142,7 +212,8 @@ export function Reader({ doc, page, query, onPage }: Props) {
           </span>
         )}
         <span>
-          Page {visible} of {doc.page_count}
+          <span className="word">Page {visible} of {doc.page_count}</span>
+          <span className="short">p. {visible}/{doc.page_count}</span>
         </span>
         <span className="group">
           <button aria-label="Zoom out" onClick={() => zoomBy(0.8)}>
@@ -160,6 +231,11 @@ export function Reader({ doc, page, query, onPage }: Props) {
             +
           </button>
         </span>
+        {onClose && (
+          <button className="close" title="Close this side" aria-label="Close this side" onClick={onClose}>
+            ×
+          </button>
+        )}
       </div>
       {error && (
         <p className="notice bad" role="alert">
@@ -182,6 +258,7 @@ export function Reader({ doc, page, query, onPage }: Props) {
               doc={doc.id}
               page={i + 1}
               query={query}
+              typing={typing}
               ratio={`${w} / ${h}`}
               pixels={pixels}
             />
@@ -195,6 +272,7 @@ interface SheetProps {
   doc: number;
   page: number;
   query: string;
+  typing: boolean;
   /** Width to height. */
   ratio: string;
   /** How wide to draw it. */
@@ -202,7 +280,7 @@ interface SheetProps {
 }
 
 /** One page. Draws itself only while near the visible part of the document. */
-const Sheet = memo(function Sheet({ doc, page, query, ratio, pixels }: SheetProps) {
+const Sheet = memo(function Sheet({ doc, page, query, typing, ratio, pixels }: SheetProps) {
   const [near, setNear] = useState(false);
   const [image, setImage] = useState("");
   const [hits, setHits] = useState<PageHits>();
@@ -245,14 +323,14 @@ const Sheet = memo(function Sheet({ doc, page, query, ratio, pixels }: SheetProp
   useEffect(() => {
     if (!near) return;
     let current = true;
-    engine.pageHits(doc, page, query).then(
+    engine.pageHits(doc, page, query, typing).then(
       (h) => current && setHits(h),
       () => {},
     );
     return () => {
       current = false;
     };
-  }, [near, doc, page, query]);
+  }, [near, doc, page, query, typing]);
 
   return (
     <div className="sheet" data-page={page} ref={box} style={{ aspectRatio: ratio }}>

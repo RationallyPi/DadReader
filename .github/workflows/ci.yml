@@ -79,6 +79,11 @@ jobs:
             -e 'key code 36' -e 'end tell' || true
           sleep 5
           screencapture -x next-match.png
+          brew install cliclick > /dev/null 2>&1 || true
+          # Two papers side by side, then back to one.
+          cliclick c:814,78 w:1000 c:150,330 || true
+          sleep 4; screencapture -x split.png
+          cliclick c:814,78 || true
           # A PDF put in the watched folder is imported by itself.
           target/release/examples/make_papers late 1 9
           cp late/paper-00000.pdf "inbox/Journal on Climate Change.pdf"
@@ -87,7 +92,6 @@ jobs:
           cat app.log
           kill -0 $pid
           # Right-click a result and choose Open in Finder.
-          brew install cliclick > /dev/null 2>&1 || true
           cliclick rc:150,330 w:1200 || true
           screencapture -x menu.png
           cliclick c:200,338 || true
@@ -123,6 +127,8 @@ jobs:
           ditto target/release/bundle/macos/DadReader.app /Applications/DadReader.app
           installed() { defaults read /Applications/DadReader.app/Contents/Info CFBundleShortVersionString; }
           [ "$(installed)" = 0.0.9 ]
+          # As if it had been downloaded and then allowed in System Settings.
+          xattr -w com.apple.quarantine "01c1;$(printf %x "$(date +%s)");Safari;" /Applications/DadReader.app
           DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
           sleep 8
           cliclick c:900,78; sleep 2; screencapture -x about.png
@@ -133,7 +139,14 @@ jobs:
           echo "installed: $(installed)"
           [ "$(installed)" = "$version" ]
           codesign --verify --deep --strict /Applications/DadReader.app
+          # Updates must not bring the download block back.
+          ! xattr -r /Applications/DadReader.app | grep quarantine
           pgrep -fl /Applications/DadReader.app/Contents/MacOS/dadreader-app
+          # It also opens again the normal way.
+          pkill -f /Applications/DadReader.app/Contents/MacOS/dadreader-app; sleep 3
+          open /Applications/DadReader.app; sleep 6
+          pgrep -fl /Applications/DadReader.app/Contents/MacOS/dadreader-app
+          screencapture -x reopened.png
 
       - uses: actions/upload-artifact@v7
         if: always()

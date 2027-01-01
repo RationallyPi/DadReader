@@ -13,6 +13,8 @@ pub enum Atom {
     Word { word: String, stem: String },
     /// Matches these words exactly, in this order.
     Phrase(Vec<String>),
+    /// Matches every word that begins like this.
+    Prefix(String),
 }
 
 /// Every clause must match; a clause matches if any of its atoms does.
@@ -77,6 +79,23 @@ impl Query {
             clauses: unique,
             exclude,
         }
+    }
+
+    /// For searching while typing: the last word may be unfinished, so "clim" finds "climate".
+    pub fn parse_typing(input: &str) -> Query {
+        let mut query = Self::parse(input);
+        let unfinished = input.ends_with(|c: char| c.is_alphanumeric());
+        if unfinished && let Some(atoms) = query.clauses.last_mut() {
+            let typed = words(&mut exact_analyzer(), input)
+                .pop()
+                .unwrap_or_default();
+            if let Some(Atom::Word { word, .. }) = atoms.last()
+                && *word == typed
+            {
+                atoms.push(Atom::Prefix(typed));
+            }
+        }
+        query
     }
 
     pub fn is_empty(&self) -> bool {
@@ -147,8 +166,12 @@ mod tests {
         let atom = |a: &Atom| match a {
             Atom::Word { word, .. } => word.clone(),
             Atom::Phrase(p) => format!("\"{}\"", p.join(" ")),
+            Atom::Prefix(start) => format!("{start}*"),
         };
-        let q = Query::parse(input);
+        let q = match input.strip_prefix("typing:") {
+            Some(input) => Query::parse_typing(input),
+            None => Query::parse(input),
+        };
         let mut parts: Vec<String> = q
             .clauses
             .iter()
@@ -176,6 +199,15 @@ mod tests {
         assert_eq!(show("rain-fed"), "\"rain fed\"");
         assert_eq!(show("\"state of the art"), "\"state of the art\"");
         assert_eq!(show("\"farmers\""), "\"farmers\"");
+    }
+
+    #[test]
+    fn the_word_being_typed_may_be_unfinished() {
+        assert_eq!(show("typing:climate cha"), "climate cha|cha*");
+        assert_eq!(show("typing:climate change "), "climate change");
+        assert_eq!(show("typing:\"climate ch"), "\"climate ch\"");
+        assert_eq!(show("typing:climate and"), "climate");
+        assert_eq!(show("typing:"), "");
     }
 
     #[test]

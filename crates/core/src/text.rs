@@ -13,6 +13,7 @@ use tantivy::tokenizer::{
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::compose;
 
+use crate::pdf::PageText;
 use crate::query::{Atom, Query};
 
 const SOFT_HYPHEN: char = '\u{ad}';
@@ -140,6 +141,42 @@ pub fn clean_pages(raw: Vec<String>) -> Vec<String> {
         .collect();
     let vocabulary = Vocabulary::of(&pages);
     pages.iter().map(|p| rejoin(p, &vocabulary)).collect()
+}
+
+/// A document's pages as stored and searched.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub text: String,
+    /// Headings on the page, one per line.
+    pub headings: String,
+    /// Other text printed in bold, one stretch per line.
+    pub bold: String,
+}
+
+pub fn clean(raw: Vec<PageText>) -> Vec<Page> {
+    let (mut texts, mut styles) = (Vec::new(), Vec::new());
+    for page in raw {
+        styles.push((lines(page.headings), lines(page.bold)));
+        texts.push(page.text);
+    }
+    clean_pages(texts)
+        .into_iter()
+        .zip(styles)
+        .map(|(text, (headings, bold))| Page {
+            text,
+            headings,
+            bold,
+        })
+        .collect()
+}
+
+/// Each piece cleaned like a page, then put on a line of its own.
+fn lines(pieces: Vec<String>) -> String {
+    clean_pages(pieces)
+        .iter()
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Some PDFs draw "ü" as "¨" then "u", which would hide Müller from a search for him.
@@ -275,25 +312,30 @@ fn leading_word(s: &str) -> &str {
     &s[..end]
 }
 
-/// Which pages are lists of references. They repeat a paper's key words in every
-/// entry, so without this they would look like its best pages.
+/// Where on each page a list of references begins, if it has one. They repeat a paper's
+/// key words in every entry, so without this they would look like its best pages.
 ///
 /// A list starts at a "References" heading with dated entries under it, and lasts while pages stay
 /// dense with years. Neither sign is enough alone: contents pages have the heading,
 /// and introductions can cite as densely as a bibliography.
-pub fn reference_pages(pages: &[String]) -> Vec<bool> {
+pub fn references(pages: &[Page]) -> Vec<Option<usize>> {
     let mut in_list = false;
     pages
         .iter()
-        .map(|page| {
-            let (words, years) = count_years(page);
-            // At least 25 years per 1,000 words. Measured on real papers, reference
-            // lists have 25 to 70 and most other pages under 20.
-            let dense = years >= 3 && years * 1000 >= words * 25;
-            in_list = starts_references(page) || (in_list && dense);
-            in_list && dense
+        .map(|Page { text, .. }| {
+            let (words, years) = count_years(text);
+            let goes_on = in_list && years >= 3 && dense(words, years);
+            let from = starts_references(text).or(goes_on.then_some(0));
+            in_list = from.is_some();
+            from
         })
         .collect()
+}
+
+/// At least 25 years per 1,000 words. Measured on real papers, reference
+/// lists have 25 to 70 and most other pages under 20.
+fn dense(words: usize, years: usize) -> bool {
+    years * 1000 >= words * 25
 }
 
 fn is_reference_heading(line: &str) -> bool {
@@ -312,15 +354,19 @@ fn is_reference_heading(line: &str) -> bool {
     )
 }
 
-/// A contents page has the heading too, but no entries after it.
-fn starts_references(page: &str) -> bool {
-    let mut lines = page.lines();
-    while let Some(line) = lines.next() {
-        if is_reference_heading(line) && lines.clone().any(|l| count_years(l).1 > 0) {
-            return true;
+/// Where the heading is. A contents page has one too, but no entries after it.
+fn starts_references(page: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in page.split_inclusive('\n') {
+        if is_reference_heading(line) {
+            let (words, years) = count_years(&page[at..]);
+            if years > 0 && dense(words, years) {
+                return Some(at);
+            }
         }
+        at += line.len();
     }
-    false
+    None
 }
 
 /// How many words, and how many of them are years.
@@ -358,11 +404,12 @@ pub struct Found {
     pub spans: Vec<Range<usize>>,
     /// For each word, the part of the search it satisfies.
     pub matched: Vec<Option<usize>>,
-    /// The word that starts the stretch showing the most of the search.
+    /// The word that starts the stretch showing the most of the search. A heading
+    /// that shows as much goes first.
     pub best: usize,
 }
 
-pub fn find(page: &str, query: &Query) -> Found {
+pub fn find(page: &str, headings: &str, query: &Query) -> Found {
     let mut spans = Vec::new();
     let mut exact = Vec::new();
     exact_analyzer().token_stream(page).process(&mut |t| {
@@ -381,6 +428,13 @@ pub fn find(page: &str, query: &Query) -> Found {
                         }
                     }
                 }
+                Atom::Prefix(start) => {
+                    for (i, w) in exact.iter().enumerate() {
+                        if w.starts_with(start) {
+                            matched[i] = Some(clause);
+                        }
+                    }
+                }
                 Atom::Phrase(phrase) => {
                     for (i, w) in exact.windows(phrase.len()).enumerate() {
                         if w == phrase.as_slice() {
@@ -391,20 +445,27 @@ pub fn find(page: &str, query: &Query) -> Found {
             }
         }
     }
+    let (shown, window) = best_window(&matched);
+    // A title can be repeated inside a citation. The real one starts a line.
+    let starts_line = |word: usize| {
+        let before = &page[..spans[word].start];
+        !before[before.rfind('\n').map_or(0, |i| i + 1)..].contains(char::is_alphanumeric)
+    };
+    let heading = heading_showing(shown, headings, &exact, &matched, starts_line);
     Found {
-        best: best_window(&matched),
+        best: heading.unwrap_or(window),
         spans,
         matched,
     }
 }
 
 /// The part of the page that best shows the search, or its opening words if nothing matches.
-pub fn snippet(page: &str, query: &Query) -> Snippet {
+pub fn snippet(page: &str, headings: &str, query: &Query) -> Snippet {
     let Found {
         spans,
         matched,
         best,
-    } = find(page, query);
+    } = find(page, headings, query);
     if spans.is_empty() {
         return Snippet {
             text: String::new(),
@@ -438,7 +499,42 @@ pub fn snippet(page: &str, query: &Query) -> Snippet {
     Snippet { text, highlights }
 }
 
-fn best_window(matched: &[Option<usize>]) -> usize {
+/// The first matching word of a heading that has at least this many parts of the search.
+fn heading_showing(
+    parts: usize,
+    headings: &str,
+    exact: &[String],
+    matched: &[Option<usize>],
+    starts_line: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut analyzer = exact_analyzer();
+    let mut best: Option<(usize, usize)> = None;
+    for heading in headings.lines() {
+        let heading = words(&mut analyzer, heading);
+        if heading.is_empty() {
+            continue;
+        }
+        for (i, _) in exact
+            .windows(heading.len())
+            .enumerate()
+            .filter(|(i, w)| *w == heading.as_slice() && starts_line(*i))
+        {
+            let hits = &matched[i..i + heading.len()];
+            let distinct = hits.iter().flatten().collect::<HashSet<_>>().len();
+            let first = hits.iter().position(Option::is_some);
+            if let Some(first) = first
+                && distinct >= parts
+                && best.is_none_or(|(most, _)| distinct > most)
+            {
+                best = Some((distinct, i + first));
+            }
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+/// How many parts of the search the best stretch shows, and where it starts.
+fn best_window(matched: &[Option<usize>]) -> (usize, usize) {
     let mut best = (0, 0, 0);
     for start in (0..matched.len()).filter(|i| matched[*i].is_some()) {
         let window = &matched[start..(start + SNIPPET_WORDS).min(matched.len())];
@@ -448,7 +544,7 @@ fn best_window(matched: &[Option<usize>]) -> usize {
             best = (distinct, hits, start);
         }
     }
-    best.2
+    (best.0, best.2)
 }
 
 fn push_collapsed(out: &mut String, gap: &str) {
@@ -548,6 +644,7 @@ mod tests {
         let cites =
             "As shown before (Joshi, 2019; Rai, 2020; Thapa, 2021a), yields fell.\n".repeat(9);
         let prose = "Farmers described how the rains had shifted over the years.\n".repeat(20);
+        let heading = prose.len() + 1;
         let pages = [
             "Contents\nMethods\nReferences\n".to_string(),
             cites,
@@ -558,9 +655,22 @@ mod tests {
             prose,
             entry.repeat(9),
         ];
+        let pages = pages.map(|text| Page {
+            text,
+            ..Default::default()
+        });
         assert_eq!(
-            reference_pages(&pages),
-            [false, false, false, false, true, true, false, false]
+            references(&pages),
+            [
+                None,
+                None,
+                None,
+                Some(heading),
+                Some(0),
+                Some(0),
+                None,
+                None
+            ]
         );
     }
 
@@ -575,7 +685,7 @@ mod tests {
     fn snippet_shows_and_highlights_matches() {
         let filler = "word ".repeat(100);
         let page = format!("{filler}\nClimate   change threatens Népal's farmers. {filler}");
-        let s = snippet(&page, &Query::parse("nepal farmer \"climate change\""));
+        let s = snippet(&page, "", &Query::parse("nepal farmer \"climate change\""));
         let lit: Vec<&str> = s.highlights.iter().map(|r| &s.text[r.clone()]).collect();
         assert_eq!(lit, ["Climate", "change", "Népal", "farmers"]);
         assert!(s.text.contains("Climate change threatens"));
@@ -583,8 +693,21 @@ mod tests {
     }
 
     #[test]
+    fn snippet_shows_a_matching_heading_first() {
+        let filler = "yak yak goat ".repeat(30);
+        let page = format!("{filler} see 2.1 Yak herding, {filler}\n2.1 Yak\nherding\n{filler}");
+        let shown = |q: &str| snippet(&page, "2.1 Yak herding", &Query::parse(q)).text;
+        assert!(shown("yak").contains("goat 2.1 Yak herding yak"));
+        // The heading lacks a part that other places have.
+        assert!(!shown("yak goat").contains("herding"));
+    }
+
+    #[test]
     fn snippet_handles_blank_and_unmatched_pages() {
-        assert_eq!(snippet(" \n", &Query::parse("x")).text, "");
-        assert_eq!(snippet("some text", &Query::parse("x")).text, "some text");
+        assert_eq!(snippet(" \n", "", &Query::parse("x")).text, "");
+        assert_eq!(
+            snippet("some text", "", &Query::parse("x")).text,
+            "some text"
+        );
     }
 }

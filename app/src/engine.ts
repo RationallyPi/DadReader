@@ -14,6 +14,8 @@ export interface Doc {
   folder: string;
   page_count: number;
   pages: number[];
+  /** Those of them where only the list of references matches. */
+  reference_pages: number[];
   best_page: number;
 }
 
@@ -79,8 +81,10 @@ export interface PageHits {
 export const pageSizes = (doc: number) => invoke<[number, number][]>("page_sizes", { doc });
 export const pageImage = (doc: number, page: number, width: number) =>
   invoke<ArrayBuffer>("page_image", { doc, page, width });
-export const pageHits = (doc: number, page: number, query: string) =>
-  invoke<PageHits>("page_hits", { doc, page, query });
+/** With `typing`, the last word may be unfinished. */
+export const pageHits = (doc: number, page: number, query: string, typing: boolean) =>
+  invoke<PageHits>("page_hits", { doc, page, query, typing });
+export const findIn = (doc: number, query: string) => invoke<number[]>("find_in", { doc, query });
 
 export const folders = () => invoke<Folder[]>("folders");
 export const documents = (folder: string) => invoke<DocInfo[]>("documents", { folder });
@@ -93,10 +97,34 @@ export const moveDocuments = (docs: number[], folder: string) =>
   invoke<void>("move_documents", { docs, folder });
 export const reveal = (doc: number) => invoke<void>("reveal", { doc });
 
+export interface Removed extends DocInfo {
+  removed_at: number;
+}
+export const removeDocuments = (docs: number[]) => invoke<void>("remove_documents", { docs });
+export const restoreDocuments = (docs: number[]) => invoke<void>("restore_documents", { docs });
+export const removed = () => invoke<Removed[]>("removed");
+
+export interface Missing {
+  checked: number;
+  gone: DocInfo[];
+  moved: number;
+  unreachable: number;
+}
+export const missing = () => invoke<Missing>("missing");
+
+export function moveLibrary(path: string, onProgress: (p: Progress) => void) {
+  const progress = new Channel<Progress>();
+  progress.onmessage = onProgress;
+  return invoke<string>("move_library", { path, progress });
+}
+export const openLibrary = () => invoke<void>("open_library");
+
 export interface About {
   version: string;
+  copy_problem: string | null;
   library: {
     stats: Stats;
+    home: string;
     bytes: number;
     recent: { name: string; folder: string; added_at: number }[];
     failed: { path: string; reason: string }[];

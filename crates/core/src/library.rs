@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
 use crate::highlight::{self, PageHits};
 use crate::import::{self, ImportOptions, ImportReport, Progress};
@@ -8,11 +8,13 @@ use crate::index::{self, DocHit, PageIndex};
 use crate::store::Store;
 use crate::text::{self, Snippet};
 use crate::worker::{PdfReader, WorkerCommand};
-use crate::{Error, Query, Result, store};
+use crate::{Error, Query, Result, home, store};
 
 /// A folder holding the PDFs, the database and the search index.
 pub struct Library {
     root: PathBuf,
+    /// Where the PDFs and a copy of the database are, if not in `root`.
+    pub(crate) chosen_home: RwLock<Option<PathBuf>>,
     store: Mutex<Store>,
     index: PageIndex,
     worker: Option<WorkerCommand>,
@@ -29,6 +31,8 @@ pub struct DocResult {
     pub score: f32,
     /// Matching pages, numbered from 1.
     pub pages: Vec<i64>,
+    /// Those of them where only the list of references matches.
+    pub reference_pages: Vec<i64>,
     /// The one that matches best.
     pub best_page: i64,
 }
@@ -59,7 +63,9 @@ impl Library {
         if !index_dir.join("meta.json").exists() {
             store.mark_all_unindexed()?;
         }
+        let chosen = store.setting(home::SETTING)?.map(PathBuf::from);
         let library = Self {
+            chosen_home: RwLock::new(chosen),
             index: PageIndex::open(&index_dir)?,
             store: Mutex::new(store),
             root,
@@ -86,7 +92,7 @@ impl Library {
     }
 
     /// Finish what an interrupted import or a missing index left undone.
-    fn index_leftovers(&self) -> Result<()> {
+    pub(crate) fn index_leftovers(&self) -> Result<()> {
         let mut store = self.store();
         let ids = store.unindexed()?;
         if ids.is_empty() {
@@ -145,6 +151,7 @@ impl Library {
                     page_count: doc.pages,
                     score: hit.score,
                     pages: hit.pages,
+                    reference_pages: hit.reference_pages,
                     best_page: hit.best_page,
                 });
             }
@@ -152,10 +159,15 @@ impl Library {
         Ok(out)
     }
 
+    /// Pages of one document that match, or that match any of it if none matches all.
+    pub fn find_in(&self, doc: i64, query: &Query) -> Result<Vec<i64>> {
+        self.index.find_in(doc, query)
+    }
+
     /// The best extract of one page for this search.
     pub fn snippet(&self, doc: i64, page: i64, query: &Query) -> Result<Snippet> {
-        let page = self.store().page_text(doc, page)?.unwrap_or_default();
-        Ok(text::snippet(&page, query))
+        let page = self.store().page(doc, page)?;
+        Ok(text::snippet(&page.text, &page.headings, query))
     }
 
     pub fn page_text(&self, doc: i64, page: i64) -> Result<Option<String>> {
@@ -177,9 +189,14 @@ impl Library {
     /// Where on the page to highlight this search.
     pub fn page_hits(&self, doc: i64, page: i64, query: &Query) -> Result<PageHits> {
         let path = self.stored_pdf(doc)?;
-        let stored = self.store().page_text(doc, page)?.unwrap_or_default();
+        let stored = self.store().page(doc, page)?;
         let letters = self.viewer().letters(&path, page).map_err(Error::Pdf)?;
-        Ok(highlight::locate(&stored, &letters, query))
+        Ok(highlight::locate(
+            &stored.text,
+            &stored.headings,
+            &letters,
+            query,
+        ))
     }
 
     /// The file to show for a document: the original if it is still where it was
@@ -227,7 +244,7 @@ impl Library {
     pub fn stats(&self) -> Result<Stats> {
         Ok(self.store().conn.query_row(
             "SELECT count(*), coalesce(sum(pages), 0), coalesce(sum(blank_pages), 0),
-                    count(*) FILTER (WHERE blank_pages = pages) FROM docs",
+                    count(*) FILTER (WHERE blank_pages = pages) FROM live",
             [],
             |r| {
                 Ok(Stats {
@@ -244,8 +261,25 @@ impl Library {
         &self.root
     }
 
+    /// The folder that holds the PDFs.
+    pub fn home(&self) -> PathBuf {
+        let chosen = self
+            .chosen_home
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        chosen.clone().unwrap_or_else(|| self.root.clone())
+    }
+
     pub(crate) fn files_dir(&self) -> PathBuf {
-        self.root.join("files")
+        self.home().join("files")
+    }
+
+    /// Folders with the library's own PDFs, which must never be imported.
+    pub(crate) fn own_dirs(&self) -> Vec<PathBuf> {
+        [self.root.clone(), self.home()]
+            .into_iter()
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect()
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {

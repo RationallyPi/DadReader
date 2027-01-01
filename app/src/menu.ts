@@ -17,10 +17,11 @@ interface DocMenu {
   docs: { id: number; folder: string }[];
   folders: Folder[];
   onMoved: () => void;
+  onRemove: () => void;
   onError: (message: string) => void;
 }
 
-export function docMenu({ docs, folders, onMoved, onError }: DocMenu) {
+export function docMenu({ docs, folders, onMoved, onRemove, onError }: DocMenu) {
   const fail = (e: unknown) => onError(String(e));
   const moveTo = (path: string) =>
     engine.moveDocuments(docs.map((d) => d.id), path).then(onMoved, fail);
@@ -40,6 +41,10 @@ export function docMenu({ docs, folders, onMoved, onError }: DocMenu) {
       ...folders.map((f) => target(f.path, f.path.replaceAll("/", " › "))),
       target("", "No folder"),
     ],
+  });
+  items.push({
+    text: docs.length > 1 ? `Remove ${docs.length} papers from library` : "Remove from library",
+    action: onRemove,
   });
   popup(items).catch(fail);
 }

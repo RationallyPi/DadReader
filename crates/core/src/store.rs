@@ -5,14 +5,35 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::text::Page;
 use crate::{Error, Result};
 
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 /// Added in format 2. Folders are listed here so that empty ones are remembered too.
 const FOLDERS: &str = "
 CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 INSERT INTO folders SELECT DISTINCT folder FROM docs WHERE folder <> '';
+";
+/// Added in format 3. Removed documents stay in `docs` for a while, so that they can be
+/// restored; `live` leaves them out. `changes` counts edits, to know when a copy is stale.
+const REMOVAL_AND_STYLES: &str = "
+ALTER TABLE docs ADD COLUMN removed_at INTEGER;
+ALTER TABLE docs ADD COLUMN styled INTEGER NOT NULL DEFAULT 0;
+CREATE VIEW live AS SELECT * FROM docs WHERE removed_at IS NULL;
+CREATE TABLE emphasis (
+    key      INTEGER PRIMARY KEY,
+    headings TEXT NOT NULL,
+    bold     TEXT NOT NULL
+);
+CREATE TABLE changes (n INTEGER NOT NULL);
+INSERT INTO changes VALUES (1);
+CREATE TRIGGER docs_added AFTER INSERT ON docs BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER docs_changed AFTER UPDATE OF name, folder, removed_at, styled ON docs
+    BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER docs_deleted AFTER DELETE ON docs BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER folders_added AFTER INSERT ON folders BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER folders_deleted AFTER DELETE ON folders BEGIN UPDATE changes SET n = n + 1; END;
 ";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
@@ -61,7 +82,13 @@ pub struct NewDoc {
     pub source: Source,
     pub name: String,
     pub folder: String,
-    pub pages: Vec<String>,
+    pub pages: Vec<Page>,
+}
+
+/// A removed document that was imported again.
+pub struct Restored {
+    pub source: Source,
+    pub folder: String,
 }
 
 pub struct DocRow {
@@ -73,11 +100,19 @@ pub struct DocRow {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut conn = Connection::open(path)?;
+        let mut store = Self {
+            conn: Connection::open(path)?,
+        };
         // FULL: the index must never get ahead of the database after a power cut.
-        conn.execute_batch(
+        store.conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;",
         )?;
+        store.upgrade()?;
+        Ok(store)
+    }
+
+    pub fn upgrade(&mut self) -> Result<()> {
+        let conn = &mut self.conn;
         let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if found > FORMAT {
             return Err(Error::NewerLibrary { found });
@@ -87,17 +122,27 @@ impl Store {
             if found == 0 {
                 tx.execute_batch(SCHEMA)?;
             }
-            tx.execute_batch(FOLDERS)?;
+            if found < 2 {
+                tx.execute_batch(FOLDERS)?;
+            }
+            tx.execute_batch(REMOVAL_AND_STYLES)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }
-        Ok(Self { conn })
+        Ok(())
     }
 
+    pub fn changes(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT n FROM changes", [], |r| r.get(0))?)
+    }
+
+    /// A document, unless it has been removed.
     pub fn doc(&self, id: i64) -> Result<Option<DocRow>> {
         Ok(self
             .conn
-            .prepare_cached("SELECT hash, name, folder, pages FROM docs WHERE id = ?1")?
+            .prepare_cached("SELECT hash, name, folder, pages FROM live WHERE id = ?1")?
             .query_row([id], |r| {
                 Ok(DocRow {
                     hash: r.get(0)?,
@@ -117,17 +162,46 @@ impl Store {
             .optional()?)
     }
 
-    pub fn doc_pages(&self, doc: i64) -> Result<Vec<String>> {
-        let mut q = self
+    /// A page as it was indexed. Empty if there is no such page.
+    pub fn page(&self, doc: i64, page: i64) -> Result<Page> {
+        let found = self
             .conn
-            .prepare_cached("SELECT text FROM pages WHERE key > ?1 AND key < ?2 ORDER BY key")?;
-        let rows = q.query_map([doc * PAGE_SPAN, (doc + 1) * PAGE_SPAN], |r| r.get(0))?;
+            .prepare_cached(
+                "SELECT text, coalesce(headings, ''), coalesce(bold, '')
+                 FROM pages LEFT JOIN emphasis USING (key) WHERE key = ?1",
+            )?
+            .query_row([doc * PAGE_SPAN + page], |r| {
+                Ok(Page {
+                    text: r.get(0)?,
+                    headings: r.get(1)?,
+                    bold: r.get(2)?,
+                })
+            })
+            .optional()?;
+        Ok(found.unwrap_or_default())
+    }
+
+    pub fn doc_pages(&self, doc: i64) -> Result<Vec<Page>> {
+        let mut q = self.conn.prepare_cached(
+            "SELECT text, coalesce(headings, ''), coalesce(bold, '')
+             FROM pages LEFT JOIN emphasis USING (key) WHERE key > ?1 AND key < ?2 ORDER BY key",
+        )?;
+        let rows = q.query_map([doc * PAGE_SPAN, (doc + 1) * PAGE_SPAN], |r| {
+            Ok(Page {
+                text: r.get(0)?,
+                headings: r.get(1)?,
+                bold: r.get(2)?,
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn hashes(&self) -> Result<Vec<String>> {
-        let mut q = self.conn.prepare("SELECT hash FROM docs")?;
-        let rows = q.query_map([], |r| r.get(0))?;
+    /// Contents of every document, each with whether it has been removed.
+    pub fn hashes(&self) -> Result<HashMap<String, bool>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT hash, removed_at IS NOT NULL FROM docs")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -196,10 +270,10 @@ impl Store {
 
 /// Adds a document that still has to be indexed. Pages are numbered from 1.
 pub fn insert_doc(tx: &Transaction, doc: &NewDoc) -> Result<i64> {
-    let blank = doc.pages.iter().filter(|p| is_blank(p)).count();
+    let blank = doc.pages.iter().filter(|p| is_blank(&p.text)).count();
     tx.prepare_cached(
-        "INSERT INTO docs (hash, name, folder, size, pages, blank_pages)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO docs (hash, name, folder, size, pages, blank_pages, styled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
     )?
     .execute(params![
         doc.source.hash,
@@ -214,11 +288,50 @@ pub fn insert_doc(tx: &Transaction, doc: &NewDoc) -> Result<i64> {
         insert_folder(tx, &doc.folder)?;
     }
     let mut insert = tx.prepare_cached("INSERT INTO pages (key, text) VALUES (?1, ?2)")?;
-    for (i, text) in doc.pages.iter().enumerate() {
-        insert.execute(params![id * PAGE_SPAN + i as i64 + 1, text])?;
+    for (i, page) in doc.pages.iter().enumerate() {
+        insert.execute(params![id * PAGE_SPAN + i as i64 + 1, page.text])?;
     }
+    insert_emphasis(tx, id, &doc.pages)?;
     insert_source(tx, &doc.source)?;
     Ok(id)
+}
+
+/// Notes the headings and bold text of a document that is already there.
+pub fn insert_emphasis(tx: &Transaction, doc: i64, pages: &[Page]) -> Result<()> {
+    let mut insert = tx.prepare_cached("INSERT OR REPLACE INTO emphasis VALUES (?1, ?2, ?3)")?;
+    for (i, page) in pages.iter().enumerate() {
+        if !page.headings.is_empty() || !page.bold.is_empty() {
+            insert.execute(params![
+                doc * PAGE_SPAN + i as i64 + 1,
+                page.headings,
+                page.bold
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+pub fn restore(tx: &Transaction, doc: &Restored) -> Result<()> {
+    tx.execute(
+        "UPDATE docs SET removed_at = NULL, folder = ?2 WHERE hash = ?1",
+        [&doc.source.hash, &doc.folder],
+    )?;
+    if !doc.folder.is_empty() {
+        insert_folder(tx, &doc.folder)?;
+    }
+    insert_source(tx, &doc.source)
+}
+
+/// Deletes documents for good. Their sources are kept, so that the watched folder
+/// does not bring them back.
+pub fn delete_docs(tx: &Transaction, ids: &[i64]) -> Result<()> {
+    for id in ids {
+        let span = [id * PAGE_SPAN, (id + 1) * PAGE_SPAN];
+        tx.execute("DELETE FROM pages WHERE key > ?1 AND key < ?2", span)?;
+        tx.execute("DELETE FROM emphasis WHERE key > ?1 AND key < ?2", span)?;
+        tx.execute("DELETE FROM docs WHERE id = ?1", [id])?;
+    }
+    Ok(())
 }
 
 pub fn insert_folder(tx: &Transaction, path: &str) -> Result<()> {

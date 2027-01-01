@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dadreader_core::{
-    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, PageHits, Progress, Query,
-    SearchResults, Snippet, Stats, WorkerCommand,
+    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, Missing, PageHits, Progress,
+    Query, Removed, SearchResults, Snippet, Stats, WorkerCommand,
 };
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
@@ -26,6 +26,8 @@ struct Inner {
     library: OnceLock<Result<Library, String>>,
     importing: Mutex<()>,
     news: Mutex<Vec<ImportReport>>,
+    /// Why the chosen library folder could not be brought up to date.
+    copy_problem: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -50,6 +52,13 @@ impl Shared {
     /// Held during an import. Another one waits for its turn.
     fn importing(&self) -> MutexGuard<'_, ()> {
         self.0.importing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn copy_problem(&self) -> MutexGuard<'_, Option<String>> {
+        self.0
+            .copy_problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn news(&self) -> MutexGuard<'_, Vec<ImportReport>> {
@@ -183,9 +192,91 @@ async fn page_hits(
     doc: i64,
     page: i64,
     query: String,
+    typing: bool,
 ) -> Result<PageHits, String> {
     with_library(app, &shared, move |l| {
-        l.page_hits(doc, page, &Query::parse(&query)).map_err(text)
+        let query = if typing {
+            Query::parse_typing(&query)
+        } else {
+            Query::parse(&query)
+        };
+        l.page_hits(doc, page, &query).map_err(text)
+    })
+    .await
+}
+
+/// Pages of one document that match what is typed into its own search box.
+#[tauri::command]
+async fn find_in(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    query: String,
+) -> Result<Vec<i64>, String> {
+    with_library(app, &shared, move |l| {
+        l.find_in(doc, &Query::parse_typing(&query)).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_documents(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    docs: Vec<i64>,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.remove_documents(&docs).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_documents(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    docs: Vec<i64>,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.restore_documents(&docs).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn removed(app: AppHandle, shared: State<'_, Shared>) -> Result<Vec<Removed>, String> {
+    with_library(app, &shared, |l| l.removed().map_err(text)).await
+}
+
+/// Papers whose original file is no longer there. Changes nothing in the library.
+#[tauri::command]
+async fn missing(app: AppHandle, shared: State<'_, Shared>) -> Result<Missing, String> {
+    let user = app.path().home_dir().map_err(text)?;
+    with_library(app, &shared, move |l| l.missing(&user).map_err(text)).await
+}
+
+#[tauri::command]
+async fn move_library(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    path: PathBuf,
+    progress: Channel<Progress>,
+) -> Result<PathBuf, String> {
+    let queue = Shared::clone(&shared);
+    with_library(app, &shared, move |l| {
+        let _not_while_importing = queue.importing();
+        l.set_home(&path, |p| {
+            let _ = progress.send(p);
+        })
+        .map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_library(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    with_library(app, &shared, |l| {
+        tauri_plugin_opener::open_path(l.home(), None::<&str>).map_err(text)
     })
     .await
 }
@@ -218,14 +309,17 @@ async fn import_paths(
 struct About {
     version: String,
     library: Details,
+    copy_problem: Option<String>,
 }
 
 #[tauri::command]
 async fn about(app: AppHandle, shared: State<'_, Shared>) -> Result<About, String> {
     let version = app.package_info().version.to_string();
+    let copy_problem = shared.copy_problem().clone();
     with_library(app, &shared, |l| {
         Ok(About {
             version,
+            copy_problem,
             library: l.details().map_err(text)?,
         })
     })
@@ -332,6 +426,13 @@ fn main() {
             rename_folder,
             remove_folder,
             move_documents,
+            find_in,
+            remove_documents,
+            restore_documents,
+            removed,
+            missing,
+            move_library,
+            open_library,
             reveal,
             about,
             update::update,

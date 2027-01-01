@@ -36,7 +36,7 @@ impl Library {
         let store = self.store();
         let mut q = store
             .conn
-            .prepare("SELECT path, (SELECT count(*) FROM docs WHERE folder = path) FROM folders")?;
+            .prepare("SELECT path, (SELECT count(*) FROM live WHERE folder = path) FROM folders")?;
         let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let mut totals: BTreeMap<Vec<(String, String)>, i64> = BTreeMap::new();
         for row in rows {
@@ -66,7 +66,7 @@ impl Library {
     pub fn documents(&self, folder: &str) -> Result<Vec<DocInfo>> {
         let store = self.store();
         let mut q = store.conn.prepare(&format!(
-            "SELECT id, name, folder, pages FROM docs WHERE ?1 = '' OR {INSIDE}"
+            "SELECT id, name, folder, pages FROM live WHERE ?1 = '' OR {INSIDE}"
         ))?;
         let rows = q.query_map([folder], |r| {
             Ok(DocInfo {
@@ -85,7 +85,7 @@ impl Library {
         let store = self.store();
         let mut q = store
             .conn
-            .prepare_cached(&format!("SELECT id FROM docs WHERE {INSIDE}"))?;
+            .prepare_cached(&format!("SELECT id FROM live WHERE {INSIDE}"))?;
         let rows = q.query_map([folder], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

@@ -531,3 +531,114 @@ dialog::backdrop {
 .about > .meta {
   margin-top: 24px;
 }
+
+.reader {
+  container-type: inline-size;
+}
+.reader + .reader {
+  border-left: 1px solid var(--line);
+}
+.reader.active::before {
+  content: "";
+  height: 2px;
+  background: var(--accent);
+}
+.reader.active:not(.nothing)::before {
+  flex: none;
+}
+.nothing {
+  position: relative;
+  padding: 0 24px;
+  text-align: center;
+}
+.nothing.active::before {
+  position: absolute;
+  inset: 0 0 auto;
+}
+.toolbar .find {
+  flex: 0 1 180px;
+  min-width: 90px;
+  padding: 3px 10px;
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.short {
+  display: none;
+}
+@container (max-width: 540px) {
+  .word {
+    display: none;
+  }
+  .toolbar .short {
+    display: inline;
+  }
+}
+@container (max-width: 680px) {
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+  .toolbar .title {
+    flex: 1 0 70%;
+  }
+  .toolbar .close {
+    order: -1;
+  }
+  .toolbar .title {
+    order: -2;
+  }
+  .toolbar .find {
+    flex: 1 1 90px;
+    min-width: 80px;
+  }
+  .toolbar .percent {
+    width: 50px;
+    padding: 2px 4px;
+  }
+}
+header [aria-pressed="true"]:not(.icon) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.turning svg {
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.folder.removed {
+  color: var(--dim);
+}
+.folder.removed svg {
+  color: inherit;
+}
+.removed-paper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+.removed-paper > span {
+  flex: 1;
+}
+.removed-paper .meta {
+  display: block;
+}
+.removed-paper button {
+  width: auto;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.references {
+  color: var(--dim);
+  font-size: 13px;
+}
+.undo {
+  padding: 2px 10px;
+}

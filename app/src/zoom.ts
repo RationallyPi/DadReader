@@ -32,7 +32,8 @@ interface Anchor {
   y: number;
 }
 
-export function useZoom(pane: RefObject<HTMLDivElement | null>, margin: number) {
+/** Zoom keys only work in the `active` pane, the wheel in any. */
+export function useZoom(pane: RefObject<HTMLDivElement | null>, margin: number, active: boolean) {
   const [percent, setPercent] = useState(Math.round(remembered * 100));
   /** The width to draw pages at, in real pixels. 0 until the pane has a size. */
   const [pixels, setPixels] = useState(0);
@@ -139,6 +140,18 @@ export function useZoom(pane: RefObject<HTMLDivElement | null>, margin: number) 
       if (type === "gesturestart") from = now.current;
       else zoomTo(from * scale, clientX, clientY);
     };
+    el.addEventListener("wheel", wheel, { passive: false });
+    el.addEventListener("gesturestart", pinch);
+    el.addEventListener("gesturechange", pinch);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("gesturestart", pinch);
+      el.removeEventListener("gesturechange", pinch);
+    };
+  }, [pane, zoomBy, zoomTo]);
+
+  useEffect(() => {
+    if (!active) return;
     const key = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       if (e.key === "+" || e.key === "=") zoomBy(1.25);
@@ -147,17 +160,9 @@ export function useZoom(pane: RefObject<HTMLDivElement | null>, margin: number) 
       else return;
       e.preventDefault();
     };
-    el.addEventListener("wheel", wheel, { passive: false });
-    el.addEventListener("gesturestart", pinch);
-    el.addEventListener("gesturechange", pinch);
     window.addEventListener("keydown", key);
-    return () => {
-      el.removeEventListener("wheel", wheel);
-      el.removeEventListener("gesturestart", pinch);
-      el.removeEventListener("gesturechange", pinch);
-      window.removeEventListener("keydown", key);
-    };
-  }, [pane, zoomBy, zoomTo]);
+    return () => window.removeEventListener("keydown", key);
+  }, [active, zoomBy, zoomTo]);
 
   return { percent, pixels, zoomBy, zoomTo };
 }

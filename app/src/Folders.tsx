@@ -14,13 +14,21 @@ interface Props {
   onPick: (path: string) => void;
   /** Folders were changed, and this one should now be open. */
   onChanged: (path: string) => void;
+  /** How many papers can be restored, and whether those are being shown. */
+  removed: number;
+  showingRemoved: boolean;
+  onShowRemoved: () => void;
+  refreshing: boolean;
+  onRefresh: () => void;
   onError: (message: string) => void;
 }
 
 type Editing = { rename: string } | { inside: string };
 
 /** Where you are, and the folders inside it. Searches look only in the open folder. */
-export function Folders({ folders, current, found, onPick, onChanged, onError }: Props) {
+export function Folders(props: Props) {
+  const { folders, current, found, onPick, onChanged, onError } = props;
+  const { removed, showingRemoved, onShowRemoved, refreshing, onRefresh } = props;
   const [editing, setEditing] = useState<Editing>();
   const fail = (e: unknown) => onError(String(e));
   const inside = childrenOf(folders, current);
@@ -68,7 +76,7 @@ export function Folders({ folders, current, found, onPick, onChanged, onError }:
   return (
     <nav aria-label="Folders">
       <div className="crumbs">
-        <button className="plain" aria-current={!current} onClick={() => onPick("")}>
+        <button className="plain" aria-current={!current && !showingRemoved} onClick={() => onPick("")}>
           All papers
         </button>
         {steps.map((name, i) => {
@@ -90,12 +98,28 @@ export function Folders({ folders, current, found, onPick, onChanged, onError }:
             </span>
           );
         })}
+        {showingRemoved && (
+          <span>
+            ›<button className="plain" aria-current>
+              Recently removed
+            </button>
+          </span>
+        )}
         <span className="gap" />
         {current && (
           <button className="plain" aria-label="Folder options" onClick={() => void menu(current)}>
             ⋯
           </button>
         )}
+        <button
+          className={refreshing ? "plain turning" : "plain"}
+          title="Refresh: find papers whose files were deleted from this computer"
+          aria-label="Refresh"
+          disabled={refreshing}
+          onClick={onRefresh}
+        >
+          <RefreshIcon />
+        </button>
         <button
           className="plain"
           title="New folder"
@@ -116,7 +140,7 @@ export function Folders({ folders, current, found, onPick, onChanged, onError }:
             ))}
           </div>
         )
-      ) : (
+      ) : showingRemoved ? null : (
         <ul className="folders">
           {inside.map(({ path, documents }) => (
             <li key={path}>
@@ -135,9 +159,34 @@ export function Folders({ folders, current, found, onPick, onChanged, onError }:
               )}
             </li>
           ))}
+          {!current && removed > 0 && (
+            <li>
+              <button className="folder removed" onClick={onShowRemoved}>
+                <BinIcon />
+                <span className="name">Recently removed</span>
+                <span className="count">{removed.toLocaleString()} ›</span>
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </nav>
+  );
+}
+
+function RefreshIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true">
+      <path d="M12 7a5 5 0 1 1-1.500-3.600M12 1v3H9" strokeWidth="1.500" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function BinIcon() {
+  return (
+    <svg width="17" height="14" viewBox="0 0 17 14" fill="none" stroke="currentColor" aria-hidden="true">
+      <path d="M3 3h11M6.500 3V1.500h4V3M4.500 3l.6 9.500h6.800l.6-9.500" strokeWidth="1.400" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

@@ -55,6 +55,7 @@ fn main() -> Result<()> {
         program: std::env::current_exe()?,
         args: vec![PDF_WORKER.into()],
     });
+    library.add_styles(|_| {})?;
     match cli.command {
         Command::Import { paths, threads } => import(&library, &paths, threads),
         Command::Search {
@@ -139,7 +140,12 @@ fn search(library: &Library, input: &str, folder: &str, limit: usize) -> Result<
 fn show(library: &Library, query: &Query, docs: &[DocResult], limit: usize) -> Result<()> {
     for doc in docs.iter().take(limit) {
         let pages: Vec<String> = doc.pages.iter().map(i64::to_string).collect();
-        println!("\n{}\n  pages {}", doc.name, pages.join(", "));
+        println!(
+            "\n{}\n  best page {} of {}",
+            doc.name,
+            doc.best_page,
+            pages.join(", ")
+        );
         for page in doc.pages.iter().take(3) {
             println!(
                 "  p{page}: {}",

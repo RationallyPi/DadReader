@@ -18,8 +18,8 @@ pub struct PageHits {
     pub focus: Option<Area>,
 }
 
-pub fn locate(stored: &str, letters: &Letters, query: &Query) -> PageHits {
-    let found = text::find(stored, query);
+pub fn locate(stored: &str, headings: &str, letters: &Letters, query: &Query) -> PageHits {
+    let found = text::find(stored, headings, query);
     let source = trace(stored, &letters.text);
     let starts: Vec<usize> = stored.char_indices().map(|(i, _)| i).collect();
     let line_of: Vec<usize> = letters
@@ -129,7 +129,7 @@ mod tests {
     fn lit(raw: &str, query: &str) -> Vec<String> {
         let letters = page(raw);
         let stored = text::clean_pages(vec![raw.into()]).remove(0);
-        locate(&stored, &letters, &Query::parse(query))
+        locate(&stored, "", &letters, &Query::parse(query))
             .areas
             .iter()
             .map(|h| {

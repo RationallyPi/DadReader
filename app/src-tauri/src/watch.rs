@@ -13,6 +13,8 @@ use crate::{Shared, text, with_library};
 const WATCH_ENV: &str = "DADREADER_WATCH";
 const DEFAULT_NAME: &str = "DadReader Watchlist";
 const SETTING: &str = "watch";
+/// How long removed papers can be restored.
+const KEEP_REMOVED_DAYS: i64 = 30;
 /// A file is imported once it looks the same twice in a row, this far apart.
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -48,13 +50,56 @@ pub fn start(app: AppHandle, shared: Shared) {
         {
             let _ = fs::create_dir_all(dir);
         }
+        if let Ok(library) = shared.library(&app) {
+            tidy(&app, &shared, library);
+        }
         let mut watcher = Watcher::new("");
+        let mut copies = Copies::default();
         loop {
+            if let Ok(library) = shared.library(&app) {
+                copies.keep_up(&shared, library);
+            }
             // Problems are shown by `watch_folder`; here it only keeps trying.
             let _ = look(&app, &shared, &mut watcher);
             std::thread::sleep(EVERY);
         }
     });
+}
+
+/// Work left from before, such as what a new version of the app adds.
+fn tidy(app: &AppHandle, shared: &Shared, library: &Library) {
+    let _not_while_importing = shared.importing();
+    let _ = library.purge(KEEP_REMOVED_DAYS);
+    let mut any = false;
+    let _ = library.add_styles(|p| {
+        any = true;
+        let _ = app.emit("upgrade-progress", p);
+    });
+    if any {
+        let _ = app.emit("upgrade-done", ());
+    }
+}
+
+/// Keeps the copy of the database in the chosen library folder up to date.
+#[derive(Default)]
+struct Copies {
+    saved: Option<i64>,
+    before: Option<i64>,
+}
+
+impl Copies {
+    /// Waits until nothing has changed since the last call.
+    fn keep_up(&mut self, shared: &Shared, library: &Library) {
+        let now = library.changes().ok();
+        if now != self.saved && now == self.before {
+            let result = library.save_copy();
+            *shared.copy_problem() = result.as_ref().err().map(text);
+            if result.is_ok() {
+                self.saved = now;
+            }
+        }
+        self.before = now;
+    }
 }
 
 fn look(app: &AppHandle, shared: &Shared, watcher: &mut Watcher) -> Result<(), String> {

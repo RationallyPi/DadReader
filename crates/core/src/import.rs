@@ -17,7 +17,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::index::Writer;
 use crate::library::Library;
-use crate::store::{self, NewDoc, Source};
+use crate::store::{self, NewDoc, Restored, Source};
 use crate::worker::PdfReader;
 use crate::{Result, text};
 
@@ -75,6 +75,7 @@ pub(crate) struct Job {
 
 enum Outcome {
     Added(NewDoc),
+    Restored(Restored, String),
     Duplicate(Source),
     Unchanged,
     Failed(Failure),
@@ -96,7 +97,7 @@ pub(crate) fn run(
 
     let (known_sources, known_hashes) = {
         let store = library.store();
-        (store.sources()?, store.hashes()?.into_iter().collect())
+        (store.sources()?, store.hashes()?)
     };
     let context = Workers {
         files: library.files_dir(),
@@ -146,9 +147,17 @@ pub(crate) fn run(
                         report.added += 1;
                         report.names.push(doc.name.clone());
                         report.pages += doc.pages.len();
-                        report.blank_pages +=
-                            doc.pages.iter().filter(|p| store::is_blank(p)).count();
+                        report.blank_pages += doc
+                            .pages
+                            .iter()
+                            .filter(|p| store::is_blank(&p.text))
+                            .count();
                         batch.docs.push(doc);
+                    }
+                    Outcome::Restored(doc, name) => {
+                        report.added += 1;
+                        report.names.push(name);
+                        batch.restored.push(doc);
                     }
                     Outcome::Duplicate(source) => {
                         report.duplicates += 1;
@@ -183,6 +192,7 @@ struct Batch<'a> {
     library: &'a Library,
     writer: Writer,
     docs: Vec<NewDoc>,
+    restored: Vec<Restored>,
     sources: Vec<Source>,
     failures: Vec<Failure>,
     pages_waiting: usize,
@@ -195,6 +205,7 @@ impl<'a> Batch<'a> {
             library,
             writer: library.index().writer()?,
             docs: vec![],
+            restored: vec![],
             sources: vec![],
             failures: vec![],
             pages_waiting: 0,
@@ -219,6 +230,9 @@ impl<'a> Batch<'a> {
         for doc in &self.docs {
             ids.push(store::insert_doc(&tx, doc)?);
         }
+        for doc in &self.restored {
+            store::restore(&tx, doc)?;
+        }
         for source in &self.sources {
             store::insert_source(&tx, source)?;
         }
@@ -241,6 +255,7 @@ impl<'a> Batch<'a> {
             self.library.refresh()?;
         }
         self.docs.clear();
+        self.restored.clear();
         self.sources.clear();
         self.failures.clear();
         self.saved = Instant::now();
@@ -251,7 +266,8 @@ impl<'a> Batch<'a> {
 struct Workers {
     files: PathBuf,
     sources: HashMap<String, Source>,
-    hashes: Mutex<HashSet<String>>,
+    /// Contents already in the library, and whether they have been removed from it.
+    hashes: Mutex<HashMap<String, bool>>,
 }
 
 impl Workers {
@@ -273,20 +289,20 @@ impl Workers {
     fn read(&self, job: &Job, path: &str, reader: &mut PdfReader) -> Result<Outcome, String> {
         let meta = fs::metadata(&job.path).map_err(|e| e.to_string())?;
         let (size, modified) = stamp(&meta);
-        let known = |hash: &str| self.hashes.lock().unwrap().contains(hash);
+        let name = job.path.file_stem().map_or_else(
+            || "Untitled".into(),
+            |s| s.to_string_lossy().trim().to_string(),
+        );
+        let in_use = |hash: &str| self.hashes.lock().unwrap().get(hash) == Some(&false);
         if let Some(s) = self.sources.get(path)
             && (s.size, s.modified) == (size, modified)
-            && known(&s.hash)
+            && in_use(&s.hash)
             && stored_path(&self.files, &s.hash).exists()
         {
             return Ok(Outcome::Unchanged);
         }
 
-        let mut hasher = blake3::Hasher::new();
-        fs::File::open(&job.path)
-            .and_then(|f| hasher.update_reader(f).map(|_| ()))
-            .map_err(|e| e.to_string())?;
-        let hash = hasher.finalize().to_hex().to_string();
+        let hash = hash_of(&job.path).map_err(|e| e.to_string())?;
         let source = Source {
             path: path.to_string(),
             size,
@@ -294,26 +310,28 @@ impl Workers {
             hash: hash.clone(),
         };
         // Claim the contents, so two copies in one import are read only once.
-        if !self.hashes.lock().unwrap().insert(hash.clone()) {
+        let before = self.hashes.lock().unwrap().insert(hash.clone(), false);
+        if let Some(removed) = before {
             // Puts the library's copy back if it has gone missing.
             self.keep_copy(&job.path, &hash)
                 .map_err(|e| format!("could not copy into the library: {e}"))?;
-            return Ok(Outcome::Duplicate(source));
+            return Ok(if removed {
+                let folder = job.folder.clone();
+                Outcome::Restored(Restored { source, folder }, name)
+            } else {
+                Outcome::Duplicate(source)
+            });
         }
         let pages = reader
             .text(&job.path)
             .and_then(|pages| {
                 self.keep_copy(&job.path, &hash)
                     .map_err(|e| format!("could not copy into the library: {e}"))?;
-                Ok(text::clean_pages(pages))
+                Ok(text::clean(pages))
             })
             .inspect_err(|_| {
                 self.hashes.lock().unwrap().remove(&hash);
             })?;
-        let name = job.path.file_stem().map_or_else(
-            || "Untitled".into(),
-            |s| s.to_string_lossy().trim().to_string(),
-        );
         Ok(Outcome::Added(NewDoc {
             source,
             name,
@@ -322,19 +340,28 @@ impl Workers {
         }))
     }
 
-    /// Copy under a temporary name first, so a half-written file never looks finished.
     fn keep_copy(&self, from: &Path, hash: &str) -> std::io::Result<()> {
-        let to = stored_path(&self.files, hash);
-        if to.exists() {
-            return Ok(());
-        }
-        fs::create_dir_all(to.parent().expect("stored files have a folder"))?;
-        static COPIES: AtomicUsize = AtomicUsize::new(0);
-        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
-        let partial = to.with_extension(format!("{copy}.partial"));
-        fs::copy(from, &partial)?;
-        fs::rename(&partial, &to)
+        copy_once(from, &stored_path(&self.files, hash))
     }
+}
+
+/// Under a temporary name first, so a half-written file never looks finished.
+pub(crate) fn copy_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(to.parent().expect("stored files have a folder"))?;
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+    let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+    let partial = to.with_extension(format!("{copy}.partial"));
+    fs::copy(from, &partial)?;
+    fs::rename(&partial, to)
+}
+
+pub(crate) fn hash_of(path: &Path) -> std::io::Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(fs::File::open(path)?)?;
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub(crate) fn stored_path(files: &Path, hash: &str) -> PathBuf {
@@ -373,8 +400,7 @@ pub(crate) fn is_pdf(path: &Path) -> bool {
 
 /// Every PDF under `paths`, each with its folder relative to what the user picked.
 pub(crate) fn find(library: &Library, paths: &[PathBuf], into: &str) -> Work {
-    let library = library.root();
-    let library = library.canonicalize().unwrap_or_else(|_| library.into());
+    let own = library.own_dirs();
     let mut seen = HashSet::new();
     let mut jobs = Vec::new();
     let mut failed = Vec::new();
@@ -405,7 +431,9 @@ pub(crate) fn find(library: &Library, paths: &[PathBuf], into: &str) -> Work {
         let walk = WalkDir::new(&root)
             .sort_by_file_name()
             .into_iter()
-            .filter_entry(|e| !is_clutter(e) && (e.depth() == 0 || e.path() != library));
+            .filter_entry(|e| {
+                !is_clutter(e) && (e.depth() == 0 || !own.iter().any(|dir| dir == e.path()))
+            });
         for entry in walk {
             match entry {
                 Ok(e) if e.file_type().is_file() && is_pdf(e.path()) => {

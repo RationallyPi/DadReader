@@ -69,9 +69,12 @@ function Docs({ docs, ...opening }: { docs: Doc[] } & Opening) {
   );
 }
 
+/** Pages where the text matches, rather than only the list of references. */
+const textPages = (doc: Doc) => doc.pages.filter((p) => !doc.reference_pages.includes(p));
+
 /** The best page and the first few others, in reading order. */
 function fewPages(doc: Doc) {
-  const others = doc.pages.filter((p) => p !== doc.best_page);
+  const others = textPages(doc).filter((p) => p !== doc.best_page);
   return [doc.best_page, ...others.slice(0, EXTRACTS_PER_DOC - 1)].sort((a, b) => a - b);
 }
 
@@ -80,7 +83,7 @@ function DocCard({ doc, query, openDoc, openPage, onOpen, onMenu }: { doc: Doc }
   const [extracts, setExtracts] = useState<Extract[]>([]);
   useEffect(() => {
     let current = true;
-    const pages = all ? doc.pages : fewPages(doc);
+    const pages = all ? textPages(doc) : fewPages(doc);
     engine.extracts(doc.id, pages, query).then(
       (e) => current && setExtracts(e),
       () => {},
@@ -89,7 +92,7 @@ function DocCard({ doc, query, openDoc, openPage, onOpen, onMenu }: { doc: Doc }
       current = false;
     };
   }, [doc, query, all]);
-  const hidden = doc.pages.length - EXTRACTS_PER_DOC;
+  const hidden = textPages(doc).length - EXTRACTS_PER_DOC;
 
   return (
     <article onContextMenu={() => onMenu([doc])}>
@@ -118,6 +121,21 @@ function DocCard({ doc, query, openDoc, openPage, onOpen, onMenu }: { doc: Doc }
         <button className="more" onClick={() => setAll(true)}>
           Show {count(hidden, "more page")}
         </button>
+      )}
+      {doc.reference_pages.length > 0 && (
+        <p className="references">
+          In its references:
+          {doc.reference_pages.map((p) => (
+            <button
+              key={p}
+              className="plain"
+              aria-current={openDoc === doc.id && openPage === p}
+              onClick={() => onOpen(doc, p)}
+            >
+              p. {p}
+            </button>
+          ))}
+        </p>
       )}
     </article>
   );

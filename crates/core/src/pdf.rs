@@ -2,9 +2,20 @@
 
 use std::path::Path;
 
-use mupdf::text_page::TextBlockType;
+use mupdf::text_page::{TextBlockType, TextChar, TextCharFlags};
 use mupdf::{Colorspace, Document, ImageFormat, Matrix, Page, Rect, TextPageFlags};
 use serde::{Deserialize, Serialize};
+
+use crate::styles::Styles;
+
+impl Styles {
+    fn add(&mut self, c: char, letter: Option<&TextChar>) {
+        match letter {
+            Some(l) => self.letter(c, l.size(), l.flags().contains(TextCharFlags::BOLD)),
+            None => self.end_line(),
+        }
+    }
+}
 
 /// Widest page image we draw, in pixels, to keep memory in check at high zoom.
 const MAX_WIDTH: u32 = 5000;
@@ -36,6 +47,14 @@ pub struct Letters {
     pub areas: Vec<Area>,
 }
 
+/// A page's raw text, and the parts of it printed to stand out.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct PageText {
+    pub text: String,
+    pub headings: Vec<String>,
+    pub bold: Vec<String>,
+}
+
 pub fn open(path: &Path) -> Result<Document, PdfError> {
     let name = path
         .to_str()
@@ -55,15 +74,29 @@ fn page_count(doc: &Document) -> Result<i32, PdfError> {
 }
 
 /// Raw text of each page: one line per printed line, blank line between blocks.
-/// A page that cannot be read yields an empty string rather than failing the document.
-pub fn text(doc: &Document) -> Result<Vec<String>, PdfError> {
-    Ok((0..page_count(doc)?)
+/// A page that cannot be read comes out empty rather than failing the document.
+pub fn text(doc: &Document) -> Result<Vec<PageText>, PdfError> {
+    let mut styles = Styles::default();
+    let pages = (0..page_count(doc)?)
         .map(|n| {
             let mut out = String::new();
-            let read = doc
-                .load_page(n)
-                .and_then(|page| each_letter(&page, |c, _| out.push(c)));
+            let read = doc.load_page(n).and_then(|page| {
+                styles.next_page();
+                each_letter(&page, |c, letter| {
+                    out.push(c);
+                    styles.add(c, letter);
+                })
+            });
             if read.is_ok() { out } else { String::new() }
+        })
+        .collect::<Vec<_>>();
+    Ok(pages
+        .into_iter()
+        .zip(styles.emphasis())
+        .map(|(text, (headings, bold))| PageText {
+            text,
+            headings,
+            bold,
         })
         .collect())
 }
@@ -88,8 +121,9 @@ pub fn letters(doc: &Document, number: i64) -> Result<Letters, PdfError> {
     let b = page.bounds()?;
     let (w, h) = (b.width().max(1.0), b.height().max(1.0));
     let mut out = Letters::default();
-    each_letter(&page, |c, area| {
+    each_letter(&page, |c, letter| {
         out.text.push(c);
+        let area = letter.map(|l| Rect::from(l.quad()));
         out.areas.push(area.map_or([0.0; 4], |r| {
             [
                 (r.x0 - b.x0) / w,
@@ -125,7 +159,11 @@ fn load(doc: &Document, number: i64) -> Result<Page, PdfError> {
     Ok(doc.load_page(index)?)
 }
 
-fn each_letter(page: &Page, mut visit: impl FnMut(char, Option<Rect>)) -> Result<(), mupdf::Error> {
+/// Line ends come without a letter.
+fn each_letter(
+    page: &Page,
+    mut visit: impl FnMut(char, Option<&TextChar>),
+) -> Result<(), mupdf::Error> {
     let text = page.to_text_page(TextPageFlags::CLIP)?;
     for block in text.blocks() {
         if block.r#type() != TextBlockType::Text {
@@ -134,7 +172,7 @@ fn each_letter(page: &Page, mut visit: impl FnMut(char, Option<Rect>)) -> Result
         for line in block.lines() {
             for letter in line.chars() {
                 if let Some(c) = letter.char() {
-                    visit(c, Some(letter.quad().into()));
+                    visit(c, Some(&letter));
                 }
             }
             visit('\n', None);

@@ -39,11 +39,11 @@ impl Watcher {
     /// Files that are new and have stopped changing since the last check.
     pub fn check(&mut self, library: &Library) -> Result<Vec<PathBuf>> {
         let dir = self.dir.canonicalize().map_err(Error::io(&self.dir))?;
-        let own = library.root().canonicalize().ok();
+        let own = library.own_dirs();
         let mut now = HashMap::new();
         let walk = WalkDir::new(&dir)
             .into_iter()
-            .filter_entry(|e| !import::is_clutter(e) && Some(e.path()) != own.as_deref());
+            .filter_entry(|e| !import::is_clutter(e) && !own.iter().any(|dir| dir == e.path()));
         for entry in walk.flatten() {
             if entry.file_type().is_file()
                 && import::is_pdf(entry.path())

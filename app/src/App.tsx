@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { About } from "./About";
 import { Browse } from "./Browse";
@@ -9,9 +9,10 @@ import { Folders } from "./Folders";
 import { nameOf } from "./paths";
 import { docMenu } from "./menu";
 import { Reader } from "./Reader";
+import { Removed } from "./Removed";
 import { Results } from "./Results";
-import { announce, Toasts, type News, type Toast } from "./Toasts";
-import type { Doc, DocInfo, Folder, Progress, Results as Found, Stats } from "./engine";
+import { announce, papers, Toasts, type News, type Toast } from "./Toasts";
+import type { Doc, DocInfo, Folder, Progress, Removed as Gone, Results as Found, Stats } from "./engine";
 
 /** Wait for a pause in typing before opening a paper, so they don't flash past. */
 const OPEN_AFTER_MS = 250;
@@ -23,6 +24,11 @@ interface Reading {
   page: number;
   query: string;
 }
+
+/** Two papers can be open side by side. */
+type Side = 0 | 1;
+type Readings = [Reading | undefined, Reading | undefined];
+const other = (side: Side): Side => (side === 0 ? 1 : 0);
 
 interface FoundIn {
   query: string;
@@ -40,8 +46,15 @@ export function App() {
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState("");
   const [found, setFound] = useState<FoundIn>();
-  const [reading, setReading] = useState<Reading>();
-  const [progress, setProgress] = useState<Progress>();
+  const [readings, setReadings] = useState<Readings>([undefined, undefined]);
+  const [split, setSplit] = useState(false);
+  /** The side that papers open in. */
+  const [side, setSide] = useState<Side>(0);
+  const reading = readings[side];
+  const [removed, setRemoved] = useState<Gone[]>([]);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [progress, setProgress] = useState<Progress & { doing?: string }>();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
   const [about, setAbout] = useState(false);
@@ -61,7 +74,14 @@ export function App() {
   );
   const changed = useCallback(() => setVersion((v) => v + 1), []);
 
+  const show = useCallback(
+    (at: Side, next: Reading | undefined) =>
+      setReadings((old) => (at === 0 ? [next, old[1]] : [old[0], next])),
+    [],
+  );
+
   useEffect(() => {
+    engine.removed().then(setRemoved, fail);
     engine.stats().then(setStats, fail);
     engine.folders().then(setFolders, fail);
   }, [version, fail]);
@@ -82,6 +102,18 @@ export function App() {
     void news.then(hear); // Whatever was imported while the window was loading.
     return () => void Promise.all([arriving, news]).then((all) => all.forEach((stop) => stop()));
   }, [changed, say]);
+
+  // After a new version of the app, older papers are read again for their headings.
+  useEffect(() => {
+    const working = listen<Progress>("upgrade-progress", (e) => {
+      if (!importing.current) setProgress({ ...e.payload, doing: "Improving search" });
+    });
+    const done = listen("upgrade-done", () => {
+      if (!importing.current) setProgress(undefined);
+      changed();
+    });
+    return () => void Promise.all([working, done]).then((all) => all.forEach((stop) => stop()));
+  }, [changed]);
 
   // Searches as you type. A slow answer to an old search is dropped.
   useEffect(() => {
@@ -105,6 +137,8 @@ export function App() {
   // Each new search opens its best page. The same search run again, as after an
   // import, leaves the reader where it is, and so does a search that finds nothing.
   const opened = useRef("");
+  const target = useRef(side);
+  target.current = side;
   useEffect(() => {
     const best = found && (found.results.same_page[0] ?? found.results.across_pages[0]);
     if (!best) {
@@ -114,14 +148,79 @@ export function App() {
     if (keyOf(found) === opened.current) return;
     const timer = setTimeout(() => {
       opened.current = keyOf(found);
-      setReading({ doc: best, page: best.best_page, query: found.query });
+      show(target.current, { doc: best, page: best.best_page, query: found.query });
     }, OPEN_AFTER_MS);
     return () => clearTimeout(timer);
-  }, [found]);
+  }, [found, show]);
 
   const openPage = (next: Reading) => {
     opened.current = found ? keyOf(found) : "";
-    setReading(next);
+    show(side, next);
+  };
+
+  const toggleSplit = () => {
+    if (!split) setSide(1);
+    else closeSide(other(side));
+    setSplit(!split);
+  };
+  /** The paper that stays takes up the whole width. */
+  const closeSide = (closing: Side) => {
+    setReadings([readings[other(closing)], undefined]);
+    setSide(0);
+    setSplit(false);
+  };
+
+  const remove = async (docs: DocInfo[]) => {
+    const ids = docs.map((d) => d.id);
+    await engine.removeDocuments(ids);
+    setReadings(([a, b]) => [
+      a && ids.includes(a.doc.id) ? undefined : a,
+      b && ids.includes(b.doc.id) ? undefined : b,
+    ]);
+    const what = docs.length === 1 ? `“${docs[0]!.name}” was` : `${papers(docs.length)} were`;
+    say([{ text: `${what} removed from the library.`, undo: () => void restore(ids).catch(fail) }]);
+    changed();
+  };
+  const restore = async (ids: number[]) => {
+    await engine.restoreDocuments(ids);
+    changed();
+  };
+
+  /** Looks for papers whose files were deleted in Finder, and asks before removing them. */
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const { checked, gone, moved, unreachable } = await engine.missing();
+      const news: News[] = [];
+      if (moved > 0) news.push({ text: `${papers(moved)} found again in a new place.` });
+      if (unreachable > 0) {
+        news.push({
+          bad: true,
+          text: `${papers(unreachable)} left alone: the drive with the original files isn't connected.`,
+        });
+      }
+      if (gone.length > 0) {
+        const names = gone.slice(0, 5).map((d) => `• ${d.name}`);
+        if (gone.length > 5) names.push(`and ${(gone.length - 5).toLocaleString()} more`);
+        const them = gone.length === 1 ? "it" : "them";
+        const sure = await ask(
+          `${names.join("\n")}\n\nRemove ${them} from DadReader too? You can restore ${them} for 30 days.`,
+          {
+            title: `The original ${gone.length === 1 ? "file of 1 paper is" : `files of ${papers(gone.length)} are`} gone`,
+            okLabel: "Remove",
+            cancelLabel: "Keep",
+          },
+        );
+        if (sure) await remove(gone);
+      } else if (news.length === 0) {
+        news.push({ text: `Everything is up to date. ${papers(checked)} checked.` });
+      }
+      say(news);
+      changed();
+    } catch (e) {
+      fail(e);
+    }
+    setRefreshing(false);
   };
 
   const add = useCallback(
@@ -163,13 +262,15 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f") return;
+      // Without Shift, the open paper's own search takes it.
+      if (reading && !e.shiftKey) return;
       e.preventDefault();
       setPanel(true);
       requestAnimationFrame(() => searchBox.current?.select());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [reading]);
 
   const update = async () => {
     setUpdating("Checking…");
@@ -185,8 +286,19 @@ export function App() {
   };
 
   const menu = (docs: DocInfo[]) =>
-    docMenu({ docs, folders, onMoved: changed, onError: fail });
+    docMenu({
+      docs,
+      folders,
+      onMoved: changed,
+      onRemove: () => void remove(docs).catch(fail),
+      onError: fail,
+    });
   const empty = stats?.documents === 0;
+  const pickFolder = (path: string) => {
+    setShowRemoved(false);
+    setFolder(path);
+  };
+  const sides: Side[] = split ? [0, 1] : [0];
 
   return (
     <>
@@ -209,13 +321,21 @@ export function App() {
         </button>
         {progress && <Importing progress={progress} />}
         <span className="gap" />
+        <button
+          aria-pressed={split}
+          title={split ? "Back to one paper" : "Read two papers side by side"}
+          disabled={empty}
+          onClick={toggleSplit}
+        >
+          Split screen
+        </button>
         <button onClick={() => setAbout(true)}>About</button>
         <button onClick={() => void update()} disabled={!!updating}>
           {updating || "Update"}
         </button>
       </header>
 
-      {empty && folders.length === 0 ? (
+      {empty && folders.length === 0 && removed.length === 0 ? (
         <main className="welcome">
           <h1>Add your papers</h1>
           <p>Choose a folder of PDFs, or drag one in. Your originals stay where they are.</p>
@@ -242,7 +362,12 @@ export function App() {
                 found={
                   found && [...found.results.same_page, ...found.results.across_pages]
                 }
-                onPick={setFolder}
+                onPick={pickFolder}
+                removed={removed.length}
+                showingRemoved={showRemoved && !found}
+                onShowRemoved={() => setShowRemoved(true)}
+                refreshing={refreshing}
+                onRefresh={() => void refresh()}
                 onChanged={(path) => {
                   setFolder(path);
                   changed();
@@ -261,6 +386,8 @@ export function App() {
                   onMenu={menu}
                   onSearchAll={() => setFolder("")}
                 />
+              ) : showRemoved ? (
+                <Removed papers={removed} onRestore={(ids) => void restore(ids).catch(fail)} />
               ) : (
                 <Browse
                   key={folder}
@@ -268,7 +395,11 @@ export function App() {
                   version={version}
                   openDoc={reading?.doc.id}
                   onOpen={(doc) =>
-                    openPage({ doc: { ...doc, pages: [], best_page: 1 }, page: 1, query: "" })
+                    openPage({
+                      doc: { ...doc, pages: [], reference_pages: [], best_page: 1 },
+                      page: 1,
+                      query: "",
+                    })
                   }
                   onMenu={menu}
                   onError={fail}
@@ -276,20 +407,45 @@ export function App() {
               )}
             </div>
           </Panel>
-          {reading ? (
-            <Reader
-              key={reading.doc.id}
-              doc={reading.doc}
-              page={reading.page}
-              query={reading.query}
-              onPage={(page) => setReading({ ...reading, page })}
-            />
-          ) : (
-            <section className="reader nothing">Choose a paper to read it here.</section>
-          )}
+          {sides.map((at) => {
+            const open = readings[at];
+            const active = at === side;
+            const close = split ? () => closeSide(at) : undefined;
+            return open ? (
+              <Reader
+                key={`${at} ${open.doc.id}`}
+                doc={open.doc}
+                page={open.page}
+                query={open.query}
+                onPage={(page) => show(at, { ...open, page })}
+                active={active}
+                onActive={() => setSide(at)}
+                onClose={close}
+              />
+            ) : (
+              <section
+                key={`${at} empty`}
+                className={split && active ? "reader nothing active" : "reader nothing"}
+                onPointerDown={() => setSide(at)}
+              >
+                {split
+                  ? active
+                    ? "Search or choose a paper on the left to open it on this side."
+                    : "Click here to open a paper on this side."
+                  : "Choose a paper to read it here."}
+              </section>
+            );
+          })}
         </div>
       )}
-      {about && <About version={version} onClose={() => setAbout(false)} onError={fail} />}
+      {about && (
+        <About
+          version={version}
+          onClose={() => setAbout(false)}
+          onChanged={changed}
+          onError={fail}
+        />
+      )}
       <Toasts toasts={toasts} onClose={closeToast} />
       {dragging && (
         <div className="drop">
@@ -342,10 +498,11 @@ function PanelIcon() {
   );
 }
 
-function Importing({ progress: { done, total } }: { progress: Progress }) {
+function Importing({ progress }: { progress: Progress & { doing?: string } }) {
+  const { done, total, doing = "Adding" } = progress;
   return (
     <span className="importing" role="status">
-      {total ? `Adding ${done.toLocaleString()} of ${total.toLocaleString()}` : "Looking for PDFs"}
+      {total ? `${doing}: ${done.toLocaleString()} of ${total.toLocaleString()}` : "Looking for PDFs"}
       <progress value={total ? done : undefined} max={total || undefined} />
     </span>
   );

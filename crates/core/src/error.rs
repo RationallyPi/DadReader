@@ -17,6 +17,8 @@ pub enum Error {
     Pdf(String),
     #[error("{0}")]
     Folder(String),
+    #[error("{0}")]
+    Home(String),
     #[error("that document is no longer in the library")]
     NoSuchDocument,
     #[error("this library was made by a newer version of DadReader (format {found})")]
