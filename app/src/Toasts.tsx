@@ -11,9 +11,11 @@ export interface Toast {
 
 const papers = (n: number) => (n === 1 ? "1 paper" : `${n.toLocaleString()} papers`);
 
-/** What to say about papers that arrived through the watched folder. */
-export function announce(report: Report): Omit<Toast, "id">[] {
-  const out: Omit<Toast, "id">[] = [];
+export type News = Omit<Toast, "id">;
+
+/** What to say about an import. Files that failed are listed in full under About. */
+export function announce(report: Report): News[] {
+  const out: News[] = [];
   const [first] = report.names;
   if (report.added === 1) out.push({ text: `“${first}” was imported successfully.` });
   if (report.added > 1) {
@@ -21,10 +23,15 @@ export function announce(report: Report): Omit<Toast, "id">[] {
       text: `${papers(report.added)} were imported successfully, including “${first}”.`,
     });
   }
-  if (report.duplicates > 0) {
-    const verb = report.duplicates === 1 ? "was" : "were";
+  const known = report.duplicates + report.unchanged;
+  if (known > 0) {
+    out.push({ text: `${papers(known)} ${known === 1 ? "was" : "were"} already in your library.` });
+  }
+  if (report.blank_pages > 0) {
+    const n = report.blank_pages;
     out.push({
-      text: `${papers(report.duplicates)} in the Watchlist folder ${verb} already in your library.`,
+      bad: true,
+      text: `${n === 1 ? "1 page has" : `${n.toLocaleString()} pages have`} no readable text, so searches can't find ${n === 1 ? "it" : "them"}.`,
     });
   }
   const [failure] = report.failed;
@@ -33,7 +40,7 @@ export function announce(report: Report): Omit<Toast, "id">[] {
     const more = report.failed.length - 1;
     out.push({
       bad: true,
-      text: `“${name}”${more ? ` and ${more} more` : ""} could not be imported: ${failure.reason}`,
+      text: `“${name}”${more ? ` and ${more} more` : ""} could not be imported. See About for the reason.`,
     });
   }
   return out;

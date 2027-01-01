@@ -36,7 +36,8 @@ export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Pr
   if (docs.length === 0) {
     return (
       <p className="summary">
-        This folder is empty. Add PDFs to it, or right-click a paper and choose Move to.
+        No papers here yet. Add PDFs while this folder is open, or right-click a paper and choose
+        Move to.
       </p>
     );
   }
@@ -83,7 +84,7 @@ export function Browse({ folder, version, openDoc, onOpen, onMenu, onError }: Pr
               <span>{doc.name}</span>
               <span className="meta">
                 {doc.page_count.toLocaleString()} {doc.page_count === 1 ? "page" : "pages"}
-                {doc.folder && doc.folder !== folder && ` · ${doc.folder}`}
+                {doc.folder && doc.folder !== folder && ` · ${doc.folder.slice(folder ? folder.length + 1 : 0)}`}
               </span>
             </button>
           </li>

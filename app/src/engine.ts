@@ -93,6 +93,24 @@ export const moveDocuments = (docs: number[], folder: string) =>
   invoke<void>("move_documents", { docs, folder });
 export const reveal = (doc: number) => invoke<void>("reveal", { doc });
 
+export interface About {
+  version: string;
+  library: {
+    stats: Stats;
+    bytes: number;
+    recent: { name: string; folder: string; added_at: number }[];
+    failed: { path: string; reason: string }[];
+  };
+}
+export const about = () => invoke<About>("about");
+
+/** Installs the newest version and restarts. Answers false if there is nothing newer. */
+export function update(onPercent: (percent: number) => void) {
+  const progress = new Channel<number>();
+  progress.onmessage = onPercent;
+  return invoke<boolean>("update", { progress });
+}
+
 export const watchNews = () => invoke<Report[]>("watch_news");
 export const watchFolder = () => invoke<Watched>("watch_folder");
 export const setWatchFolder = (path: string) => invoke<void>("set_watch_folder", { path });

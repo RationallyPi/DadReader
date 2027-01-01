@@ -88,7 +88,7 @@ jobs:
           kill -0 $pid
           # Right-click a result and choose Open in Finder.
           brew install cliclick > /dev/null 2>&1 || true
-          cliclick rc:330,300 w:1200 || true
+          cliclick rc:150,330 w:1200 || true
           screencapture -x menu.png
           osascript -e 'tell application "System Events"' -e 'key code 125' -e 'delay 0.3' -e 'key code 36' -e 'end tell' || true
           sleep 4
@@ -98,13 +98,51 @@ jobs:
           target/release/dadreader --library "$PWD/smoke" folders | tee folders.txt
           grep -q "Watchlist (1)" folders.txt
 
+      - name: Collect the downloads
+        run: |
+          mkdir out
+          cp target/release/bundle/dmg/*.dmg out/
+          COPYFILE_DISABLE=1 tar -czf out/DadReader.app.tar.gz -C target/release/bundle/macos DadReader.app
+
+      # Builds an older version that looks for updates here, and presses its Update button.
+      - name: Update an older version
+        run: |
+          version=$(node -p 'require("./app/package.json").version')
+          (cd app && npx tauri signer generate --ci -p "" -w "$PWD/../test.key" > /dev/null)
+          mkdir served && cp out/DadReader.app.tar.gz served/
+          scripts/sign-update.sh served/DadReader.app.tar.gz "$version" http://127.0.0.1:8123/DadReader.app.tar.gz "$PWD/test.key" > served/latest.json
+          python3 -m http.server 8123 -d served > server.log 2>&1 &
+          python3 - > old.json <<'PY'
+          import json
+          print(json.dumps({"version": "0.0.9", "plugins": {"updater": {
+              "pubkey": open("test.key.pub").read().strip(),
+              "endpoints": ["http://127.0.0.1:8123/latest.json"],
+              "dangerousInsecureTransportProtocol": True}}}))
+          PY
+          (cd app && npx tauri build --bundles app --config ../old.json)
+          ditto target/release/bundle/macos/DadReader.app /Applications/DadReader.app
+          installed() { defaults read /Applications/DadReader.app/Contents/Info CFBundleShortVersionString; }
+          [ "$(installed)" = 0.0.9 ]
+          DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
+          sleep 8
+          cliclick c:900,78; sleep 2; screencapture -x about.png
+          osascript -e 'tell application "System Events" to key code 53' || true
+          sleep 1; cliclick c:975,78; sleep 3; screencapture -x updating.png
+          sleep 15; screencapture -x updated.png
+          cat update.log server.log
+          echo "installed: $(installed)"
+          [ "$(installed)" = "$version" ]
+          codesign --verify --deep --strict /Applications/DadReader.app
+          pgrep -fl /Applications/DadReader.app/Contents/MacOS/dadreader-app
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: screenshots-${{ matrix.os }}
           path: "*.png"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: DadReader-${{ matrix.os }}
-          path: target/release/bundle/dmg/*.dmg
+          path: out/*
           if-no-files-found: error

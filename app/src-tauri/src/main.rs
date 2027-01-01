@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
 mod watch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dadreader_core::{
-    DocInfo, Folder, ImportOptions, ImportReport, Library, PageHits, Progress, Query,
+    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, PageHits, Progress, Query,
     SearchResults, Snippet, Stats, WorkerCommand,
 };
 use tauri::ipc::{Channel, Response};
@@ -213,6 +214,24 @@ async fn import_paths(
     .await
 }
 
+#[derive(serde::Serialize)]
+struct About {
+    version: String,
+    library: Details,
+}
+
+#[tauri::command]
+async fn about(app: AppHandle, shared: State<'_, Shared>) -> Result<About, String> {
+    let version = app.package_info().version.to_string();
+    with_library(app, &shared, |l| {
+        Ok(About {
+            version,
+            library: l.details().map_err(text)?,
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn folders(app: AppHandle, shared: State<'_, Shared>) -> Result<Vec<Folder>, String> {
     with_library(app, &shared, |l| l.folders().map_err(text)).await
@@ -292,6 +311,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Shared::default())
         .setup(|app| {
             let shared = Shared::clone(&app.state::<Shared>());
@@ -313,6 +333,8 @@ fn main() {
             remove_folder,
             move_documents,
             reveal,
+            about,
+            update::update,
             watch::watch_news,
             watch::watch_folder,
             watch::set_watch_folder,

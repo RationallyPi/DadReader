@@ -3,6 +3,7 @@
 //! SQLite holds the truth (documents and their page text). The Tantivy index is
 //! derived from it and can be thrown away and rebuilt at any time.
 
+mod details;
 mod error;
 mod folders;
 mod highlight;
@@ -16,6 +17,7 @@ mod text;
 mod watch;
 mod worker;
 
+pub use details::{Details, Recent};
 pub use error::{Error, Result};
 pub use folders::{DocInfo, Folder};
 pub use highlight::PageHits;

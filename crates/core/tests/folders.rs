@@ -273,3 +273,25 @@ fn opens_a_library_from_before_folders() {
     assert_eq!(library.setting("watch").unwrap().unwrap(), "/somewhere");
     assert_eq!(library.setting("other").unwrap(), None);
 }
+
+#[test]
+fn details_list_recent_papers_and_failures_that_still_exist() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("R");
+    write(root.join("a.pdf"), "first");
+    fs::write(root.join("broken.pdf"), "not a pdf").unwrap();
+    let library = open(&dir);
+    import_into(&library, &root, "");
+    let late = write(dir.path().join("b.pdf"), "second");
+    import_into(&library, &late, "Soil");
+
+    let details = library.details().unwrap();
+    assert_eq!(details.stats.documents, 2);
+    assert!(details.bytes > 0);
+    let recent: Vec<_> = details.recent.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(recent, ["b", "a"]);
+    assert_eq!(details.recent[0].folder, "Soil");
+    assert_eq!(details.failed.len(), 1);
+    fs::remove_file(root.join("broken.pdf")).unwrap();
+    assert!(library.details().unwrap().failed.is_empty());
+}

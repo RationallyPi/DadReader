@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import * as engine from "./engine";
 import type { Doc, PageHits } from "./engine";
+import { useZoom } from "./zoom";
 
-const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const MARGIN = 14;
 
 interface Props {
@@ -11,34 +11,21 @@ interface Props {
   page: number;
   query: string;
   onPage: (page: number) => void;
-  onClose: () => void;
 }
 
-export function Reader({ doc, page, query, onPage, onClose }: Props) {
+export function Reader({ doc, page, query, onPage }: Props) {
   const [sizes, setSizes] = useState<[number, number][]>();
   const [error, setError] = useState("");
-  const [room, setRoom] = useState(0);
-  const [zoom, setZoom] = useState(1);
   const [visible, setVisible] = useState(page);
   const sheets = useRef<HTMLDivElement>(null);
+  const { percent, pixels, zoomBy, zoomTo } = useZoom(sheets, MARGIN);
 
   useEffect(() => {
     engine.pageSizes(doc.id).then(setSizes, (e) => setError(String(e)));
   }, [doc.id]);
 
-  // Pages fit the width of the pane at normal zoom.
-  useLayoutEffect(() => {
-    const pane = sheets.current!;
-    const watch = new ResizeObserver(() => setRoom(pane.clientWidth - 2 * MARGIN));
-    watch.observe(pane);
-    return () => watch.disconnect();
-  }, []);
-
   // Bring the chosen page into view, down to its match if that is further down the page.
-  const width = Math.round(Math.max(room, 200) * zoom);
-  const ready = !!sizes && room > 0;
-  const latestWidth = useRef(width);
-  latestWidth.current = width;
+  const ready = !!sizes && pixels > 0;
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -46,10 +33,8 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
     const show = (focusTop: number) => {
       const sheet = pane.querySelector<HTMLElement>(`[data-page="${page}"]`);
       if (!sheet) return;
-      const [w, h] = sizes![page - 1]!;
-      const down = focusTop * ((latestWidth.current * h) / w);
-      const spare = pane.clientHeight * 0.35;
-      pane.scrollTop = sheet.offsetTop - pane.offsetTop - MARGIN + Math.max(0, down - spare);
+      const down = focusTop * sheet.offsetHeight - pane.clientHeight * 0.35;
+      pane.scrollTop = sheet.offsetTop - pane.offsetTop - MARGIN + Math.max(0, down);
     };
     show(0);
     engine.pageHits(doc.id, page, query).then(
@@ -59,7 +44,7 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
     return () => {
       current = false;
     };
-  }, [ready, sizes, doc.id, page, query]);
+  }, [ready, doc.id, page, query]);
 
   const onScroll = () => {
     const pane = sheets.current!;
@@ -71,14 +56,6 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
     }
     setVisible(now);
   };
-
-  // Keep the same spot in view when the zoom or window changes.
-  const lastWidth = useRef(width);
-  useLayoutEffect(() => {
-    const pane = sheets.current!;
-    pane.scrollTop *= width / lastWidth.current;
-    lastWidth.current = width;
-  }, [width]);
 
   const previous = doc.pages.findLast((p) => p < visible);
   const next = doc.pages.find((p) => p > visible);
@@ -103,16 +80,14 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
         if (to) go(to);
         return;
       }
-      if (e.key === "Escape" && !typing) onClose();
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowLeft" && previous) go(previous);
       if (e.key === "ArrowRight" && next) go(next);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [previous, next, go, onClose]);
+  }, [previous, next, go]);
 
-  const step = ZOOMS.indexOf(zoom);
   return (
     <section className="reader" aria-label={doc.name}>
       <div className="toolbar">
@@ -120,38 +95,49 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
           {doc.name}
         </span>
         {doc.pages.length > 0 && (
-          <>
-            <button disabled={!previous} onClick={() => previous && go(previous)}>
-              ‹ Previous match
+          <span className="group">
+            <button
+              title="Previous match"
+              aria-label="Previous match"
+              disabled={!previous}
+              onClick={() => previous && go(previous)}
+            >
+              ‹
             </button>
-            <button disabled={!next} onClick={() => next && go(next)}>
-              Next match ›
+            <span role="status">
+              {position >= 0
+                ? `Match ${position + 1} of ${doc.pages.length}`
+                : `${doc.pages.length} matches`}
+            </span>
+            <button
+              title="Next match"
+              aria-label="Next match"
+              disabled={!next}
+              onClick={() => next && go(next)}
+            >
+              ›
             </button>
-          </>
+          </span>
         )}
-        <span role="status">
+        <span>
           Page {visible} of {doc.page_count}
-          {position >= 0 && ` · match ${position + 1} of ${doc.pages.length}`}
         </span>
-        <span className="gap" />
-        <button
-          aria-label="Zoom out"
-          disabled={step === 0}
-          onClick={() => setZoom(ZOOMS[step - 1]!)}
-        >
-          −
-        </button>
-        <button aria-label="Fit width" onClick={() => setZoom(1)}>
-          {Math.round(zoom * 100)}%
-        </button>
-        <button
-          aria-label="Zoom in"
-          disabled={step === ZOOMS.length - 1}
-          onClick={() => setZoom(ZOOMS[step + 1]!)}
-        >
-          +
-        </button>
-        <button onClick={onClose}>Close</button>
+        <span className="group">
+          <button aria-label="Zoom out" onClick={() => zoomBy(0.8)}>
+            −
+          </button>
+          <button
+            className="percent"
+            title="Fit to width"
+            aria-label="Fit to width"
+            onClick={() => zoomTo(1)}
+          >
+            {percent}%
+          </button>
+          <button aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
+            +
+          </button>
+        </span>
       </div>
       {error && (
         <p className="notice bad" role="alert">
@@ -166,8 +152,8 @@ export function Reader({ doc, page, query, onPage, onClose }: Props) {
               doc={doc.id}
               page={i + 1}
               query={query}
-              width={width}
-              height={Math.round((width * h) / w)}
+              ratio={`${w} / ${h}`}
+              pixels={pixels}
             />
           ))}
       </div>
@@ -179,12 +165,14 @@ interface SheetProps {
   doc: number;
   page: number;
   query: string;
-  width: number;
-  height: number;
+  /** Width to height. */
+  ratio: string;
+  /** How wide to draw it. */
+  pixels: number;
 }
 
 /** One page. Draws itself only while near the visible part of the document. */
-function Sheet({ doc, page, query, width, height }: SheetProps) {
+const Sheet = memo(function Sheet({ doc, page, query, ratio, pixels }: SheetProps) {
   const [near, setNear] = useState(false);
   const [image, setImage] = useState("");
   const [hits, setHits] = useState<PageHits>();
@@ -206,9 +194,8 @@ function Sheet({ doc, page, query, width, height }: SheetProps) {
       return;
     }
     let current = true;
-    // The pause skips pages that are only flying past, and in-between window sizes.
+    // The pause skips pages that are only flying past.
     const timer = setTimeout(() => {
-      const pixels = Math.round(width * window.devicePixelRatio);
       engine.pageImage(doc, page, pixels).then(
         (png) => {
           if (!current) return;
@@ -222,7 +209,7 @@ function Sheet({ doc, page, query, width, height }: SheetProps) {
       current = false;
       clearTimeout(timer);
     };
-  }, [near, doc, page, width]);
+  }, [near, doc, page, pixels]);
   useEffect(() => () => URL.revokeObjectURL(image), [image]);
 
   useEffect(() => {
@@ -238,7 +225,7 @@ function Sheet({ doc, page, query, width, height }: SheetProps) {
   }, [near, doc, page, query]);
 
   return (
-    <div className="sheet" data-page={page} ref={box} style={{ width, height }}>
+    <div className="sheet" data-page={page} ref={box} style={{ aspectRatio: ratio }}>
       {image && <img src={image} alt={`Page ${page}`} draggable={false} />}
       {error && <p className="problem">{error}</p>}
       {image &&
@@ -256,4 +243,4 @@ function Sheet({ doc, page, query, width, height }: SheetProps) {
         ))}
     </div>
   );
-}
+});

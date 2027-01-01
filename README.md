@@ -7,12 +7,14 @@ Everything stays on your computer.
 
 **Status:** early. The app imports, searches, opens pages with matches highlighted, and sorts papers into folders.
 
-- **Folders:** pick one on the left to search only inside it, including the folders it contains. Right-click a
+- **Folders:** open one on the left to search only inside it, including the folders it contains. Right-click a
   folder to rename or remove it, and right-click papers to move them. Folders exist only in the library; your
   own files are never moved.
+- **Zoom:** Ctrl or Cmd with the scroll wheel, or pinch on a trackpad.
+- **Update** installs the newest release and restarts the app.
 - **Open in Finder:** right-click a paper to see the file it came from.
 - **Watchlist folder:** PDFs put in `Documents/DadReader Watchlist` are added by themselves, also the ones that
-  arrived while the app was closed. Use **Change** to watch another folder.
+  arrived while the app was closed. Choose another folder under **About**.
 
 ## The app
 
@@ -60,6 +62,11 @@ Documents that contain all the words, but never on one page, are listed separate
 cargo test                                                        # tests
 cargo run --release --example make_papers -- target/bench/p 2000 14  # papers for speed tests
 ```
+
+## Releasing
+
+`scripts/release.sh <run id> <notes file>` publishes the app from a passed GitHub Actions run, signed with the
+private key in `~/.tauri/dadreader.key`. Installed apps only accept updates signed with that key.
 
 ## Licence
 
