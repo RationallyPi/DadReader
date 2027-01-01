@@ -16,5 +16,5 @@ out = subprocess.run(
 ).stdout
 (length,) = struct.unpack("<I", out[:4])
 pages = json.loads(out[4 : 4 + length])["Ok"]
-assert len(pages) == 8 and "climate" in " ".join(pages), pages
+assert len(pages) == 8 and any("climate" in p["text"] for p in pages), pages
 print(f"read {len(pages)} pages")
