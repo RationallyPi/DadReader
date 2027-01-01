@@ -90,7 +90,7 @@ jobs:
           brew install cliclick > /dev/null 2>&1 || true
           cliclick rc:150,330 w:1200 || true
           screencapture -x menu.png
-          osascript -e 'tell application "System Events"' -e 'key code 125' -e 'delay 0.3' -e 'key code 36' -e 'end tell' || true
+          cliclick c:200,338 || true
           sleep 4
           screencapture -x finder.png
           osascript -e 'tell application "Finder" to get POSIX path of (selection as alias)' || echo "::warning::Finder has nothing selected"
