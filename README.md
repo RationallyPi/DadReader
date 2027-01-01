@@ -9,9 +9,9 @@ Everything stays on your computer.
 
 ## The app
 
-Every push builds an Apple Silicon Mac app. Download `DadReader-macos-15` from the latest run under
-[Actions](https://github.com/RationallyPi/DadReader/actions). It is not signed by Apple, so the first
-time you open it, macOS blocks it: go to System Settings → Privacy & Security and choose Open Anyway.
+Download [DadReader.dmg](https://github.com/RationallyPi/DadReader/releases/latest/download/DadReader.dmg)
+for Apple Silicon Macs, open it, and drag DadReader into Applications. It is not signed by Apple, so the
+first time you open it, macOS blocks it: go to System Settings → Privacy & Security and choose Open Anyway.
 
 To run it from source you need Node and the [Tauri prerequisites](https://tauri.app/start/prerequisites/):
 
