@@ -45,3 +45,25 @@ export const LibraryIcon = () => (
 export const NotesIcon = () => (
   <Icon d="M14.500 7v6a1.500 1.500 0 0 1-1.500 1.500H4A1.500 1.500 0 0 1 2.500 13V4A1.500 1.500 0 0 1 4 2.500h5M7 10l.5-2.200 6.300-6.300 1.700 1.700-6.300 6.300z" />
 );
+export const MarkIcon = () => <Icon d="M3 15h12M4.500 9.500l7-7 3 3-7 7-3.700.700z" />;
+export const PointerIcon = () => (
+  <Icon d="M4.500 1.500v11.500l3-2.800 2 4.300 1.900-.900-2-4.200h4.100z" />
+);
+export const HighlightIcon = () => (
+  <Icon d="M2 15h7M6 9.500l6-7.500 3.500 2.800-6 7.500H6zM6 12.300 4.500 13.500" />
+);
+export const UnderlineIcon = () => <Icon d="M5 2v5.500a4 4 0 0 0 8 0V2M4 14.500h10" />;
+export const StrikeIcon = () => (
+  <Icon d="M13 4.300C12.500 2.800 11 2 9 2 6.800 2 5.200 3 5.200 4.800c0 1.200.7 2 2 2.500M5 11.500C5.400 13.200 7 14 9 14c2.300 0 4-1 4-3 0-.800-.300-1.500-.800-2M2.500 8.200h13" />
+);
+export const PenIcon = () => (
+  <Icon d="M2 12.500c2-4 4-6.500 5-5.500s-2 5 0 5 2.500-3.500 4-3.500.500 3 2 3 1.700-.800 3-2" />
+);
+export const TextIcon = () => <Icon d="M3.500 4.500V2.500h11v2M9 2.500v11M7 13.500h4" />;
+export const EraserIcon = () => (
+  <Icon d="M7 14h8.500M6.500 14 2.500 10a1 1 0 0 1 0-1.400l6.100-6.100a1 1 0 0 1 1.400 0l4 4a1 1 0 0 1 0 1.400L8 14zM5.500 5.700l5.300 5.300" />
+);
+export const UndoIcon = () => <Icon d="M6.500 2.500 3 6l3.500 3.500M3 6h7.500a4 4 0 0 1 0 8H7" />;
+export const RedoIcon = () => (
+  <Icon d="M11.500 2.500 15 6l-3.500 3.500M15 6H7.500a4 4 0 0 0 0 8H11" />
+);

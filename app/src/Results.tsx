@@ -110,9 +110,7 @@ function DocCard({ doc, query, openDoc, openPage, onOpen, onMenu }: { doc: Doc }
               onClick={() => onOpen(doc, e.page)}
             >
               <span className="page">p. {e.page}</span>
-              <span>
-                {e.parts.map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}
-              </span>
+              <span>{e.parts.map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}</span>
             </button>
           </li>
         ))}

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::text::Page;
 use crate::{Error, Result};
 
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 /// Added in format 2. Folders are listed here so that empty ones are remembered too.
 const FOLDERS: &str = "
 CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -47,6 +47,60 @@ CREATE TABLE notes (
 CREATE TRIGGER notes_added AFTER INSERT ON notes BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER notes_changed AFTER UPDATE ON notes BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER notes_deleted AFTER DELETE ON notes BEGIN UPDATE changes SET n = n + 1; END;
+";
+/// Added in format 5. A note is about any number of papers, and keeps passages from them.
+/// Papers are named by their hash, which stays the same when they are imported again.
+const CLIPS_AND_MARKS: &str = "
+CREATE TABLE note_papers (
+    note  INTEGER NOT NULL,
+    paper TEXT NOT NULL,
+    name  TEXT NOT NULL,
+    PRIMARY KEY (note, paper)
+);
+INSERT INTO note_papers SELECT notes.id, hash, name FROM notes JOIN docs ON docs.id = notes.doc;
+ALTER TABLE notes RENAME TO old_notes;
+CREATE TABLE notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    changed_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+INSERT INTO notes SELECT id, title, body, changed_at FROM old_notes;
+DROP TABLE old_notes;
+CREATE TABLE clips (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    note      INTEGER NOT NULL,
+    paper     TEXT NOT NULL,
+    page      INTEGER NOT NULL,
+    last_page INTEGER NOT NULL,
+    passage   TEXT NOT NULL,
+    comment   TEXT NOT NULL,
+    added_at  INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX clips_by_note ON clips(note);
+CREATE TABLE marks (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    paper    TEXT NOT NULL,
+    page     INTEGER NOT NULL,
+    kind     TEXT NOT NULL,
+    color    TEXT NOT NULL,
+    shape    TEXT NOT NULL,
+    text     TEXT NOT NULL,
+    added_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX marks_by_paper ON marks(paper);
+CREATE TRIGGER notes_added AFTER INSERT ON notes BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER notes_changed AFTER UPDATE ON notes BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER notes_deleted AFTER DELETE ON notes BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER note_papers_added AFTER INSERT ON note_papers BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER note_papers_changed AFTER UPDATE ON note_papers BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER note_papers_deleted AFTER DELETE ON note_papers BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER clips_added AFTER INSERT ON clips BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER clips_changed AFTER UPDATE ON clips BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER clips_deleted AFTER DELETE ON clips BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER marks_added AFTER INSERT ON marks BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER marks_changed AFTER UPDATE ON marks BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER marks_deleted AFTER DELETE ON marks BEGIN UPDATE changes SET n = n + 1; END;
 ";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
@@ -141,7 +195,10 @@ impl Store {
             if found < 3 {
                 tx.execute_batch(REMOVAL_AND_STYLES)?;
             }
-            tx.execute_batch(NOTES)?;
+            if found < 4 {
+                tx.execute_batch(NOTES)?;
+            }
+            tx.execute_batch(CLIPS_AND_MARKS)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }
@@ -345,7 +402,6 @@ pub fn delete_docs(tx: &Transaction, ids: &[i64]) -> Result<()> {
         let span = [id * PAGE_SPAN, (id + 1) * PAGE_SPAN];
         tx.execute("DELETE FROM pages WHERE key > ?1 AND key < ?2", span)?;
         tx.execute("DELETE FROM emphasis WHERE key > ?1 AND key < ?2", span)?;
-        tx.execute("UPDATE notes SET doc = NULL WHERE doc = ?1", [id])?;
         tx.execute("DELETE FROM docs WHERE id = ?1", [id])?;
     }
     Ok(())

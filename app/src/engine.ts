@@ -98,24 +98,70 @@ export interface Passage {
 export const copyPassages = (doc: number, passages: Passage[]) =>
   invoke<void>("copy_passages", { doc, passages });
 
+export interface NotePaper {
+  /** Names its contents, whether or not it is in the library. */
+  paper: string;
+  doc: number | null;
+  name: string;
+  folder: string | null;
+  page_count: number | null;
+}
+/** A passage and where it came from. */
+export interface Clip {
+  id: number;
+  paper: string;
+  doc: number | null;
+  name: string;
+  page: number;
+  last_page: number;
+  passage: string;
+  comment: string;
+  added_at: number;
+}
 export interface Note {
   id: number;
-  doc: number | null;
-  doc_name: string | null;
-  doc_pages: number | null;
+  /** Empty until it is given one. */
   title: string;
   body: string;
   changed_at: number;
+  papers: NotePaper[];
+  clips: Clip[];
 }
 export const notes = () => invoke<Note[]>("notes");
-export const createNote = () => invoke<Note>("create_note");
-/** The note about a paper. Made if there is none yet. */
-export const noteFor = (doc: number) => invoke<Note>("note_for", { doc });
+export const createNote = () => invoke<number>("create_note");
 export const saveNote = (id: number, title: string, body: string) =>
   invoke<void>("save_note", { id, title, body });
 export const deleteNote = (id: number) => invoke<void>("delete_note", { id });
-/** Adds selected text to the note about a paper. */
-export const quote = (doc: number, passages: Passage[]) => invoke<Note>("quote", { doc, passages });
+export const addPapers = (note: number, docs: number[]) =>
+  invoke<void>("add_papers", { note, docs });
+export const removePaper = (note: number, paper: string) =>
+  invoke<void>("remove_paper", { note, paper });
+/** Adds selected text to a note. */
+export const addClip = (note: number, doc: number, passages: Passage[]) =>
+  invoke<number>("add_clip", { note, doc, passages });
+export const saveComment = (clip: number, comment: string) =>
+  invoke<void>("save_comment", { clip, comment });
+export const removeClip = (clip: number) => invoke<void>("remove_clip", { clip });
+export const restoreClip = (note: number, clip: Clip) =>
+  invoke<void>("restore_clip", { note, clip });
+
+/** Something drawn on a page. */
+export interface Mark {
+  /** Zero until it is saved. */
+  id: number;
+  page: number;
+  kind: string;
+  color: string;
+  /** Boxes on words, points of a line, or the corner of a text, as fractions of the page. */
+  shape: number[][];
+  text: string;
+}
+type Stored = Omit<Mark, "shape"> & { shape: string };
+export const marks = async (doc: number): Promise<Mark[]> =>
+  (await invoke<Stored[]>("marks", { doc })).map((m) => ({ ...m, shape: JSON.parse(m.shape) }));
+export const saveMark = (doc: number, mark: Mark) =>
+  invoke<number>("save_mark", { doc, mark: { ...mark, shape: JSON.stringify(mark.shape) } });
+export const removeMark = (id: number) => invoke<void>("remove_mark", { id });
 
 export const findIn = (doc: number, query: string) => invoke<number[]>("find_in", { doc, query });
 

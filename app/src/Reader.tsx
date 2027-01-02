@@ -1,7 +1,9 @@
-import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import * as engine from "./engine";
-import type { Doc, PageHits, Passage } from "./engine";
-import { useSelection, type Box, type Unit } from "./select";
+import type { Doc, Mark, PageHits } from "./engine";
+import { Marks, place } from "./Marks";
+import { change, markAt, markWords, ON_WORDS, useMarks, type Tool } from "./marking";
+import { sheetAt, useSelection, type Box, type Piece, type Unit } from "./select";
 import { useZoom } from "./zoom";
 
 const MARGIN = 14;
@@ -16,6 +18,11 @@ interface Props {
   doc: Doc;
   /** The page to show. Changes when another result is picked. */
   page: number;
+  /** Goes up to show the same page again. */
+  visit?: number;
+  /** What the left button does, and the colour it does it in. */
+  tool: Tool;
+  color: string;
   /** The library search that led here. */
   query: string;
   onPage: (page: number) => void;
@@ -25,7 +32,7 @@ interface Props {
   /** Given when there are two, to close this one. */
   onClose?: () => void;
   /** A right click on a page. Passages are there if text is selected. */
-  onMenu: (page: number, passages: Passage[]) => void;
+  onMenu: (page: number, passages: Piece[]) => void;
   onError: (message: string) => void;
 }
 
@@ -39,6 +46,7 @@ const FIND_AFTER_MS = 120;
 
 export function Reader(props: Props) {
   const { doc, page, query: searched, onPage, active, onActive, onClose, onMenu, onError } = props;
+  const { visit, tool, color } = props;
   const [sizes, setSizes] = useState<[number, number][]>();
   const [error, setError] = useState("");
   const [visible, setVisible] = useState(page);
@@ -102,7 +110,7 @@ export function Reader(props: Props) {
     return () => {
       current = false;
     };
-  }, [ready, doc.id, page, query, typing]);
+  }, [ready, doc.id, page, query, typing, visit]);
 
   const onScroll = () => {
     const pane = sheets.current!;
@@ -117,11 +125,130 @@ export function Reader(props: Props) {
 
   // The left button selects on words and moves the page elsewhere. The right button
   // always moves it, and opens a menu if it is let go in the same place.
-  const { selected, load, at, start, extend, clear, boxesOn, passages } = useSelection(
+  const { selected, load, at, start, extend, clear, boxesOn, passages, wordless } = useSelection(
     sheets,
     doc.id,
   );
-  const [holding, setHolding] = useState<"page" | "text">();
+  const [holding, setHolding] = useState<"page" | "text" | "draw" | "box" | "erase" | "write">();
+
+  const marks = useMarks(doc.id, onError);
+  /** Being drawn or moved right now. */
+  const [draft, setDraft] = useState<Mark>();
+  const [writing, setWriting] = useState<Mark>();
+  /** What the eraser went over, or the text that was picked up. */
+  const touched = useRef<Mark[]>([]);
+  const byPage = useMemo(() => {
+    const pages = new Map<number, Mark[]>();
+    const all = draft ? [...marks.filter((m) => !m.id || m.id !== draft.id), draft] : marks;
+    for (const m of all) pages.set(m.page, [...(pages.get(m.page) ?? []), m]);
+    return pages;
+  }, [marks, draft]);
+  const tell = (e: unknown) => onError(String(e));
+
+  /** A place on screen as a place on its page. */
+  const spotAt = (clientX: number, clientY: number, on?: number) => {
+    const pane = sheets.current!;
+    const sheet = on
+      ? pane.querySelector<HTMLElement>(`[data-page="${on}"]`)
+      : sheetAt(pane, clientY);
+    if (!sheet) return;
+    const box = sheet.getBoundingClientRect();
+    const [x, y] = [(clientX - box.left) / box.width, (clientY - box.top) / box.height];
+    const within = x >= 0 && x <= 1 && y >= 0 && y <= 1;
+    const fit = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 1e5) / 1e5;
+    return { sheet, within, page: Number(sheet.dataset.page), point: [fit(x), fit(y)] };
+  };
+  const erase = (x: number, y: number) => {
+    const sheet = spotAt(x, y)?.sheet;
+    const hit =
+      sheet &&
+      markAt(
+        sheet,
+        marks.filter((m) => !touched.current.includes(m)),
+        x,
+        y,
+      );
+    if (!hit) return;
+    touched.current.push(hit);
+    change(doc.id, [{ before: hit }]).catch(tell);
+  };
+  /** Starts what the tool does. Answers false if it does nothing here. */
+  const useTool = (x: number, y: number) => {
+    const spot = spotAt(x, y);
+    if (!spot?.within) return false;
+    const { page, point, sheet } = spot;
+    const fresh = { id: 0, page, color, text: "" };
+    touched.current = [];
+    if (tool === "eraser") {
+      erase(x, y);
+      setHolding("erase");
+    } else if (tool === "pen") {
+      setDraft({ ...fresh, kind: "pen", shape: [point] });
+      setHolding("draw");
+    } else if (tool === "text") {
+      const texts = marks.filter((m) => m.kind === "text");
+      const hit = markAt(sheet, texts, x, y);
+      if (hit) touched.current = [hit];
+      setHolding("write");
+    } else if (tool === "highlight" && wordless(page)) {
+      // A scan has no words to follow, so an area is marked instead.
+      setDraft({ ...fresh, kind: tool, shape: [[...point, ...point]] });
+      setHolding("box");
+    } else return false;
+    return true;
+  };
+  const dragTool = (x: number, y: number) => {
+    const from = press.current;
+    if (holding === "erase") return erase(x, y);
+    if (holding === "write") {
+      const [text] = touched.current;
+      const spot = text && spotAt(x, y, text.page);
+      if (!spot) return;
+      const box = spot.sheet.getBoundingClientRect();
+      const [left, top] = text.shape[0]!;
+      const moved = [
+        Math.max(0, Math.min(0.97, left! + (x - from.x) / box.width)),
+        Math.max(0, Math.min(0.98, top! + (y - from.y) / box.height)),
+      ];
+      return setDraft({ ...text, shape: [moved] });
+    }
+    setDraft((old) => {
+      const point = old && spotAt(x, y, old.page)?.point;
+      if (!point) return old;
+      if (old.kind === "pen") return { ...old, shape: [...old.shape, point] };
+      const start = spotAt(from.x, from.y, old.page)!.point;
+      const [a, b] = [start, point];
+      const box = [
+        Math.min(a[0]!, b[0]!),
+        Math.min(a[1]!, b[1]!),
+        Math.max(a[0]!, b[0]!),
+        Math.max(a[1]!, b[1]!),
+      ];
+      return { ...old, shape: [box] };
+    });
+  };
+  const dropTool = (moved: boolean) => {
+    const [text] = touched.current;
+    if (holding === "write" && !moved) {
+      const spot = spotAt(press.current.x, press.current.y)!;
+      const fresh = { id: 0, page: spot.page, kind: "text", color, shape: [spot.point], text: "" };
+      return setWriting(text ?? fresh);
+    }
+    if (!draft || (draft.kind === "highlight" && !moved)) return setDraft(undefined);
+    change(doc.id, [{ before: text, after: draft }])
+      .catch(tell)
+      .finally(() => setDraft(undefined));
+  };
+  const written = useCallback(
+    (text: string) => {
+      setWriting(undefined);
+      if (!writing || text === writing.text) return;
+      const before = writing.id ? writing : undefined;
+      const after = text ? { ...writing, text } : undefined;
+      change(doc.id, [{ before, after }]).catch((e) => onError(String(e)));
+    },
+    [writing, doc.id, onError],
+  );
   const press = useRef({ x: 0, y: 0, left: 0, top: 0, right: false, moved: false });
   const clicks = useRef({ x: 0, y: 0, at: 0, count: 0 });
   const pointer = useRef({ x: 0, y: 0 });
@@ -140,6 +267,7 @@ export function Reader(props: Props) {
     const right = e.button === 2 || e.ctrlKey;
     press.current = { x, y, left: pane.scrollLeft, top: pane.scrollTop, right, moved: false };
     pointer.current = { x, y };
+    if (!right && useTool(x, y)) return;
     const found = right ? undefined : at(x, y);
     if (!found?.onWords) {
       if (!right) clear();
@@ -159,7 +287,8 @@ export function Reader(props: Props) {
     const pane = e.currentTarget;
     const [x, y] = [e.clientX, e.clientY];
     if (!holding) {
-      pane.classList.toggle("on-words", !!at(x, y)?.onWords);
+      const words = tool === "select" || ON_WORDS.includes(tool);
+      pane.classList.toggle("on-words", words && !!at(x, y)?.onWords);
       return;
     }
     const from = press.current;
@@ -169,14 +298,24 @@ export function Reader(props: Props) {
     if (holding === "page") {
       pane.scrollLeft = from.left + from.x - x;
       pane.scrollTop = from.top + from.y - y;
-    } else {
+    } else if (holding === "text") {
       const found = at(x, y);
       if (found) extend(found.spot);
-    }
+    } else dragTool(x, y);
   };
   const up = () => {
     const { right, moved } = press.current;
     setHolding(undefined);
+    if (holding === "text" && ON_WORDS.includes(tool)) {
+      passages()
+        .then((all) => {
+          clear();
+          return markWords(doc.id, tool, color, all);
+        })
+        .catch(tell);
+      return;
+    }
+    if (holding && holding !== "page" && holding !== "text") return dropTool(moved);
     if (holding && right && !moved) {
       const from = at(press.current.x, press.current.y)?.spot.page ?? visible;
       passages().then(
@@ -363,13 +502,14 @@ export function Reader(props: Props) {
         </p>
       )}
       <div
-        className={holding ? `sheets holding-${holding}` : "sheets"}
+        className={`sheets tool-${tool}${holding ? ` holding-${holding}` : ""}`}
         ref={sheets}
         onScroll={onScroll}
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
         onLostPointerCapture={() => setHolding(undefined)}
+        onPointerCancel={() => setDraft(undefined)}
         tabIndex={0}
       >
         {ready &&
@@ -380,10 +520,13 @@ export function Reader(props: Props) {
               page={i + 1}
               query={query}
               typing={typing}
-              ratio={`${w} / ${h}`}
+              tall={h / w}
               pixels={pixels}
               selected={boxesOn(i + 1)}
               onNear={load}
+              marks={byPage.get(i + 1)}
+              writing={writing?.page === i + 1 ? writing : undefined}
+              onWritten={written}
             />
           ))}
       </div>
@@ -396,19 +539,24 @@ interface SheetProps {
   page: number;
   query: string;
   typing: boolean;
-  /** Width to height. */
-  ratio: string;
+  /** Height to width. */
+  tall: number;
   /** How wide to draw it. */
   pixels: number;
   /** Selected lines. */
   selected?: Box[];
   /** Called when the page is about to be seen. */
   onNear: (page: number) => void;
+  marks?: Mark[];
+  /** Text being written on this page. */
+  writing?: Mark;
+  onWritten: (text: string) => void;
 }
 
 /** One page. Draws itself only while near the visible part of the document. */
 const Sheet = memo(function Sheet(props: SheetProps) {
-  const { doc, page, query, typing, ratio, pixels, selected, onNear } = props;
+  const { doc, page, query, typing, tall, pixels, selected, onNear } = props;
+  const { marks = [], writing, onWritten } = props;
   const [near, setNear] = useState(false);
   const [image, setImage] = useState("");
   const [hits, setHits] = useState<PageHits>();
@@ -464,20 +612,14 @@ const Sheet = memo(function Sheet(props: SheetProps) {
   }, [near, doc, page, query, typing]);
 
   return (
-    <div className="sheet" data-page={page} ref={box} style={{ aspectRatio: ratio }}>
+    <div className="sheet" data-page={page} ref={box} style={{ aspectRatio: `1 / ${tall}` }}>
       {image && <img src={image} alt={`Page ${page}`} draggable={false} />}
       {error && <p className="problem">{error}</p>}
+      <Marks marks={marks} tall={tall} writing={writing} onWritten={onWritten} />
       {image && hits?.areas.map((area, i) => <span key={i} className="hit" style={place(area)} />)}
       {selected?.map((area, i) => (
         <span key={i} className="selected" style={place(area)} />
       ))}
     </div>
   );
-});
-
-const place = ([left, top, right, bottom]: number[]) => ({
-  left: `${left! * 100}%`,
-  top: `${top! * 100}%`,
-  width: `${(right! - left!) * 100}%`,
-  height: `${(bottom! - top!) * 100}%`,
 });

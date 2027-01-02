@@ -8,7 +8,12 @@
   --accent: light-dark(#1f6f5c, #62bfa6);
   --mark: light-dark(#ffe28a, #6d5613);
   --bad: light-dark(#a3302a, #f09a93);
-  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
+  font:
+    15px/1.55 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Noto Sans",
+    sans-serif;
   color: var(--text);
   background: var(--bg);
 }
@@ -65,7 +70,9 @@ button:disabled {
   font-weight: 600;
 }
 kbd {
-  font: 13px ui-monospace, monospace;
+  font:
+    13px ui-monospace,
+    monospace;
   padding: 2px 6px;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -723,8 +730,8 @@ header .toggle[aria-pressed="true"] {
   flex-direction: column;
   min-width: 0;
 }
-.reader + .note {
-  border-left: 1px solid var(--line);
+.edge + .note {
+  flex: 0 0 var(--note);
 }
 .note .title {
   padding: 2px 6px;
@@ -732,16 +739,232 @@ header .toggle[aria-pressed="true"] {
   background: none;
   font-size: 14px;
 }
-.note textarea {
+.note .title::placeholder {
+  color: var(--text);
+}
+.writing {
   flex: 1;
-  padding: 18px 22px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 20px 40px;
+}
+.grow {
+  display: grid;
+}
+.grow::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+}
+.grow::after,
+.grow textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
   border: none;
   outline: none;
   resize: none;
+  overflow: hidden;
   color: inherit;
   background: none;
   font: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.writing > .grow {
+  min-height: 90px;
   line-height: 1.6;
+}
+.sources {
+  margin: 0 -6px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.sources .heading {
+  color: var(--dim);
+}
+.sources ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sources li {
+  display: flex;
+  align-items: start;
+}
+.sources li button:first-child,
+.source button:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  color: var(--accent);
+}
+.clip {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+.clip blockquote {
+  margin: 0;
+  padding-left: 11px;
+  border-left: 3px solid var(--accent);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 0 4px;
+  position: relative;
+  margin: 6px 0;
+  padding-right: 26px;
+  font-size: 13px;
+}
+.source .meta {
+  padding: 3px 6px;
+}
+.source .remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.clip .grow {
+  padding: 0 6px;
+  font-size: 14px;
+}
+.one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette {
+  position: fixed;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 44px;
+  padding: 0 5px 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.22);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.palette .icon {
+  padding: 0;
+  border-color: transparent;
+  background: none;
+}
+.palette .icon:hover:enabled {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.palette .icon[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.palette hr {
+  width: 100%;
+  margin: 3px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+.grip {
+  height: 17px;
+  cursor: grab;
+  touch-action: none;
+}
+.grip:active {
+  cursor: grabbing;
+}
+.grip::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 4px;
+  margin: 7px auto 0;
+  border-radius: 2px;
+  background: var(--line);
+}
+.colors {
+  display: grid;
+  gap: 5px;
+  justify-items: center;
+  padding: 3px 0;
+}
+.colors button {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-width: 1.5px;
+  border-radius: 50%;
+}
+.colors [aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 4px var(--accent);
+}
+.sheet {
+  container-type: inline-size;
+}
+.on-highlight,
+.on-underline,
+.on-strike,
+.ink,
+.written {
+  position: absolute;
+  pointer-events: none;
+}
+.on-highlight {
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+}
+.on-underline {
+  border-bottom: 0.22cqw solid;
+}
+.on-strike::after {
+  content: "";
+  position: absolute;
+  inset: 52% 0 auto;
+  border-top: 0.22cqw solid;
+}
+.ink {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ink path {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.written {
+  padding: 0.2cqw 0.5cqw;
+  border-radius: 0.4cqw;
+  background: rgb(255 255 255 / 0.85);
+  font-size: 1.9cqw;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.written.grow {
+  min-width: 12cqw;
+  outline: 1px dashed;
+  pointer-events: auto;
+}
+.sheets:is(.tool-pen, .tool-eraser) {
+  cursor: crosshair;
+}
+.sheets.tool-text {
+  cursor: text;
 }
 .reader.active:has(+ .note)::before {
   display: none;

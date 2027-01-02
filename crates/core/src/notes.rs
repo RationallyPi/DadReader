@@ -1,6 +1,9 @@
-//! Notes, on their own or about a document.
+//! Notes, and the passages from papers collected in them.
+//!
+//! Papers are remembered by their contents, not their number in the library, so a note
+//! finds its papers again after they were deleted and imported once more.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::Library;
 use crate::{Error, Result};
@@ -8,108 +11,248 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Note {
     pub id: i64,
-    /// The document it is about, unless that was removed from the library.
-    pub doc: Option<i64>,
-    pub doc_name: Option<String>,
-    pub doc_pages: Option<i64>,
+    /// Empty until it is given one.
     pub title: String,
     pub body: String,
     /// Seconds since 1970.
     pub changed_at: i64,
+    /// Every paper it is about, in the order they were added.
+    pub papers: Vec<NotePaper>,
+    pub clips: Vec<Clip>,
 }
 
-const SELECT: &str = "SELECT notes.id, live.id, live.name, live.pages, title, body, changed_at
-     FROM notes LEFT JOIN live ON live.id = notes.doc";
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct NotePaper {
+    /// Names its contents.
+    pub paper: String,
+    /// The document in the library, unless it was removed.
+    pub doc: Option<i64>,
+    pub name: String,
+    pub folder: Option<String>,
+    pub page_count: Option<i64>,
+}
 
-fn read(r: &Row) -> rusqlite::Result<Note> {
-    Ok(Note {
-        id: r.get(0)?,
-        doc: r.get(1)?,
-        doc_name: r.get(2)?,
-        doc_pages: r.get(3)?,
-        title: r.get(4)?,
-        body: r.get(5)?,
-        changed_at: r.get(6)?,
-    })
+/// A passage and where it came from.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Clip {
+    pub id: i64,
+    pub paper: String,
+    pub doc: Option<i64>,
+    /// The paper's name.
+    pub name: String,
+    pub page: i64,
+    pub last_page: i64,
+    pub passage: String,
+    /// What the reader wrote about it.
+    pub comment: String,
+    pub added_at: i64,
+}
+
+fn touch(conn: &Connection, note: i64) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE notes SET changed_at = unixepoch() WHERE id = ?1",
+        [note],
+    )?;
+    if changed == 0 {
+        return Err(Error::NoSuchNote);
+    }
+    Ok(())
+}
+
+fn attach(conn: &Connection, note: i64, doc: i64) -> Result<()> {
+    let added = conn.execute(
+        "INSERT INTO note_papers (note, paper, name) SELECT ?1, hash, name FROM live WHERE id = ?2
+         ON CONFLICT DO UPDATE SET name = excluded.name",
+        [note, doc],
+    )?;
+    if added == 0 {
+        return Err(Error::NoSuchDocument);
+    }
+    Ok(())
 }
 
 impl Library {
     /// Every note, last changed first.
     pub fn notes(&self) -> Result<Vec<Note>> {
+        self.read_notes(None)
+    }
+
+    pub fn note(&self, id: i64) -> Result<Note> {
+        self.read_notes(Some(id))?.pop().ok_or(Error::NoSuchNote)
+    }
+
+    fn read_notes(&self, only: Option<i64>) -> Result<Vec<Note>> {
         let store = self.store();
-        let mut q = store
-            .conn
-            .prepare(&format!("{SELECT} ORDER BY changed_at DESC, notes.id DESC"))?;
-        let rows = q.query_map([], read)?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut q = store.conn.prepare_cached(
+            "SELECT id, title, body, changed_at FROM notes WHERE ?1 IS NULL OR id = ?1
+             ORDER BY changed_at DESC, id DESC",
+        )?;
+        let mut papers = store.conn.prepare_cached(
+            "SELECT live.id, note_papers.name, live.folder, live.pages, paper
+             FROM note_papers LEFT JOIN live ON live.hash = paper
+             WHERE note = ?1 ORDER BY note_papers.rowid",
+        )?;
+        let mut clips = store.conn.prepare_cached(
+            "SELECT clips.id, live.id, note_papers.name, page, last_page, passage, comment,
+                 clips.added_at, paper
+             FROM clips JOIN note_papers USING (note, paper) LEFT JOIN live ON live.hash = paper
+             WHERE note = ?1 ORDER BY clips.id",
+        )?;
+        let rows = q.query_map([only], |r| {
+            Ok(Note {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                body: r.get(2)?,
+                changed_at: r.get(3)?,
+                papers: Vec::new(),
+                clips: Vec::new(),
+            })
+        })?;
+        let mut notes = rows.collect::<Result<Vec<_>, _>>()?;
+        for note in &mut notes {
+            let rows = papers.query_map([note.id], |r| {
+                Ok(NotePaper {
+                    doc: r.get(0)?,
+                    name: r.get(1)?,
+                    folder: r.get(2)?,
+                    page_count: r.get(3)?,
+                    paper: r.get(4)?,
+                })
+            })?;
+            note.papers = rows.collect::<Result<_, _>>()?;
+            let rows = clips.query_map([note.id], |r| {
+                Ok(Clip {
+                    id: r.get(0)?,
+                    doc: r.get(1)?,
+                    name: r.get(2)?,
+                    page: r.get(3)?,
+                    last_page: r.get(4)?,
+                    passage: r.get(5)?,
+                    comment: r.get(6)?,
+                    added_at: r.get(7)?,
+                    paper: r.get(8)?,
+                })
+            })?;
+            note.clips = rows.collect::<Result<_, _>>()?;
+        }
+        Ok(notes)
     }
 
-    fn note(&self, id: i64) -> Result<Note> {
+    /// Makes an empty note without a title.
+    pub fn create_note(&self) -> Result<i64> {
         let store = self.store();
-        let found = store
+        store
             .conn
-            .prepare_cached(&format!("{SELECT} WHERE notes.id = ?1"))?
-            .query_row([id], read)
-            .optional()?;
-        found.ok_or(Error::NoSuchNote)
-    }
-
-    /// Makes an empty note.
-    pub fn create_note(&self) -> Result<Note> {
-        let id = {
-            let store = self.store();
-            store
-                .conn
-                .execute("INSERT INTO notes (title, body) VALUES ('', '')", [])?;
-            store.conn.last_insert_rowid()
-        };
-        self.note(id)
-    }
-
-    /// The note about a document, made the first time it is asked for.
-    pub fn note_for(&self, doc: i64) -> Result<Note> {
-        let id = {
-            let store = self.store();
-            let name = store.doc(doc)?.ok_or(Error::NoSuchDocument)?.name;
-            store.conn.execute(
-                "INSERT OR IGNORE INTO notes (doc, title, body) VALUES (?1, ?2, '')",
-                params![doc, name],
-            )?;
-            store
-                .conn
-                .query_row("SELECT id FROM notes WHERE doc = ?1", [doc], |r| r.get(0))?
-        };
-        self.note(id)
+            .execute("INSERT INTO notes (title, body) VALUES ('', '')", [])?;
+        Ok(store.conn.last_insert_rowid())
     }
 
     pub fn save_note(&self, id: i64, title: &str, body: &str) -> Result<()> {
-        let changed = self.store().conn.execute(
-            "UPDATE notes SET title = ?2, body = ?3, changed_at = unixepoch() WHERE id = ?1",
+        let store = self.store();
+        touch(&store.conn, id)?;
+        store.conn.execute(
+            "UPDATE notes SET title = ?2, body = ?3 WHERE id = ?1",
             params![id, title, body],
         )?;
-        if changed == 0 {
-            return Err(Error::NoSuchNote);
-        }
         Ok(())
     }
 
-    /// Puts a passage at the end of the note about a document.
-    pub fn quote(&self, doc: i64, page: i64, passage: &str) -> Result<Note> {
-        let note = self.note_for(doc)?;
-        let gap = if note.body.trim().is_empty() {
-            ""
-        } else {
-            "\n\n"
-        };
-        let body = format!("{}{gap}“{passage}” (p. {page})\n", note.body.trim_end());
-        self.save_note(note.id, &note.title, &body)?;
-        self.note(note.id)
+    pub fn delete_note(&self, id: i64) -> Result<()> {
+        let mut store = self.store();
+        let tx = store.conn.transaction()?;
+        tx.execute("DELETE FROM clips WHERE note = ?1", [id])?;
+        tx.execute("DELETE FROM note_papers WHERE note = ?1", [id])?;
+        tx.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
     }
 
-    pub fn delete_note(&self, id: i64) -> Result<()> {
+    /// Lists papers in a note. Those already there are left as they are.
+    pub fn add_papers(&self, note: i64, docs: &[i64]) -> Result<()> {
+        let mut store = self.store();
+        let tx = store.conn.transaction()?;
+        touch(&tx, note)?;
+        for doc in docs {
+            attach(&tx, note, *doc)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes a paper off a note, unless the note has passages from it.
+    pub fn remove_paper(&self, note: i64, paper: &str) -> Result<()> {
+        let store = self.store();
+        touch(&store.conn, note)?;
+        store.conn.execute(
+            "DELETE FROM note_papers WHERE note = ?1 AND paper = ?2 AND NOT EXISTS
+                 (SELECT 1 FROM clips WHERE note = ?1 AND paper = note_papers.paper)",
+            params![note, paper],
+        )?;
+        Ok(())
+    }
+
+    /// Adds a passage from a document to a note. `pages` are the first and last it is on.
+    pub fn add_clip(&self, note: i64, doc: i64, pages: (i64, i64), passage: &str) -> Result<i64> {
+        let mut store = self.store();
+        let tx = store.conn.transaction()?;
+        touch(&tx, note)?;
+        attach(&tx, note, doc)?;
+        tx.execute(
+            "INSERT INTO clips (note, paper, page, last_page, passage, comment)
+             SELECT ?1, hash, ?3, ?4, ?5, '' FROM live WHERE id = ?2",
+            params![note, doc, pages.0, pages.1, passage],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn save_comment(&self, clip: i64, comment: &str) -> Result<()> {
+        let store = self.store();
+        let note = store
+            .conn
+            .query_row("SELECT note FROM clips WHERE id = ?1", [clip], |r| r.get(0))
+            .optional()?
+            .ok_or(Error::NoSuchNote)?;
+        store.conn.execute(
+            "UPDATE clips SET comment = ?2 WHERE id = ?1",
+            params![clip, comment],
+        )?;
+        touch(&store.conn, note)
+    }
+
+    pub fn remove_clip(&self, clip: i64) -> Result<()> {
         self.store()
             .conn
-            .execute("DELETE FROM notes WHERE id = ?1", [id])?;
+            .execute("DELETE FROM clips WHERE id = ?1", [clip])?;
+        Ok(())
+    }
+
+    /// Puts a passage back that was removed.
+    pub fn restore_clip(&self, note: i64, clip: &Clip) -> Result<()> {
+        let mut store = self.store();
+        let tx = store.conn.transaction()?;
+        touch(&tx, note)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO note_papers (note, paper, name) VALUES (?1, ?2, ?3)",
+            params![note, clip.paper, clip.name],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO clips
+                 (id, note, paper, page, last_page, passage, comment, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                clip.id,
+                note,
+                clip.paper,
+                clip.page,
+                clip.last_page,
+                clip.passage,
+                clip.comment,
+                clip.added_at
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }

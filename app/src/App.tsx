@@ -1,25 +1,38 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Browse } from "./Browse";
+import { Edge } from "./Edge";
 import * as engine from "./engine";
 import { Folders } from "./Folders";
 import { childrenOf, nameOf } from "./paths";
-import { LibraryIcon, NotesIcon, PanelIcon, SettingsIcon, SplitIcon, UpdateIcon } from "./Icons";
+import {
+  LibraryIcon,
+  MarkIcon,
+  NotesIcon,
+  PanelIcon,
+  SettingsIcon,
+  SplitIcon,
+  UpdateIcon,
+} from "./Icons";
 import { docMenu, pageMenu, popup } from "./menu";
-import { NoteEditor, NoteList, titleOf } from "./Notes";
+import { forgetSteps, markWords, redo, undo, type Tool } from "./marking";
+import { NoteEditor, NoteList, saveDrafts, titleOf } from "./Notes";
+import { Palette } from "./Palette";
 import { Reader } from "./Reader";
 import { Removed } from "./Removed";
 import { Results } from "./Results";
 import { Settings } from "./Settings";
 import { announce, papers, Toasts, type News, type Toast } from "./Toasts";
+import type { Piece } from "./select";
 import type {
+  Clip,
   Doc,
   DocInfo,
   Folder,
   Note,
-  Passage,
+  NotePaper,
   Progress,
   Removed as Gone,
   Results as Found,
@@ -29,12 +42,16 @@ import type {
 /** Wait for a pause in typing before opening a paper, so they don't flash past. */
 const OPEN_AFTER_MS = 250;
 const PANEL = { start: 360, min: 260, max: 720 };
+/** How much of the width a note takes beside its paper. */
+const NOTE = { start: 0.5, min: 0.22, max: 0.78 };
 
 /** The page being read, and the search it came from. */
 interface Reading {
   doc: Doc;
   page: number;
   query: string;
+  /** Another number shows the same page again. */
+  visit?: number;
 }
 
 /** Two papers can be open side by side. */
@@ -64,6 +81,14 @@ interface FoundIn {
 const keyOf = (f: FoundIn) => JSON.stringify([f.query, f.folder]);
 const MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
 let nextToast = 1;
+let visits = 1;
+
+/** Words to look for to find a passage on its page. The outer ones may be cut off. */
+function wordsOf({ passage }: Clip) {
+  const words = passage.replaceAll(/["“”]/g, " ").split(/\s+/).filter(Boolean);
+  const whole = words.length > 4 ? words.slice(1, -1) : words;
+  return `"${whole.slice(0, 10).join(" ")}"`;
+}
 
 export function App() {
   const [stats, setStats] = useState<Stats>();
@@ -91,11 +116,18 @@ export function App() {
   useEffect(() => localStorage.setItem("workspace", workspace), [workspace]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [noteQuery, setNoteQuery] = useState("");
-  /** The note being written. `edit` goes up when its text was changed from outside. */
-  const [writing, setWriting] = useState<{ id: number; edit: number }>();
+  /** The note being written. */
+  const [writing, setWriting] = useState<number>();
+  const [share, setShare] = useState(() => Number(localStorage.getItem("note")) || NOTE.start);
+  useEffect(() => localStorage.setItem("note", String(share)), [share]);
+  const stack = useRef<HTMLDivElement>(null);
   /** The paper next to the note. */
   const [source, setSource] = useState<Reading>();
-  const saveNote = useRef(async () => {});
+  /** What the left button does on a page. Marking tools are only there while `marking`. */
+  const [marking, setMarking] = useState(false);
+  const [chosen, setTool] = useState<Tool>("highlight");
+  const tool = marking ? chosen : "select";
+  const [color, setColor] = useState("yellow");
   const [updating, setUpdating] = useState("");
   const [panel, setPanel] = useState(true);
   const importing = useRef(false);
@@ -268,55 +300,107 @@ export function App() {
     setRefreshing(false);
   };
 
+  const note = notes.find((n) => n.id === writing);
+  const loadNotes = async () => {
+    const all = await engine.notes();
+    setNotes(all);
+    return all;
+  };
+  const readingOf = (p: NotePaper | undefined): Reading | undefined =>
+    p && p.doc !== null
+      ? {
+          doc: unsearched({
+            id: p.doc,
+            name: p.name,
+            folder: p.folder ?? "",
+            page_count: p.page_count ?? 0,
+          }),
+          page: 1,
+          query: "",
+        }
+      : undefined;
   const openNote = (note: Note, paper?: Reading) => {
-    setWriting((old) => (old?.id === note.id ? old : { id: note.id, edit: 0 }));
+    setWriting(note.id);
     setWorkspace("notes");
-    if (paper) return setSource(paper);
     setSource((old) => {
-      if (note.doc === null || old?.doc.id === note.doc) return note.doc === null ? undefined : old;
-      const doc = { id: note.doc, name: note.doc_name!, folder: "", page_count: note.doc_pages! };
-      return { doc: unsearched(doc), page: 1, query: "" };
+      if (paper) return paper;
+      if (old && note.papers.some((p) => p.doc === old.doc.id)) return old;
+      return readingOf(note.papers.find((p) => p.doc !== null));
     });
   };
-  const loadNotes = async () => setNotes(await engine.notes());
-  const openInNotes = async (paper: Reading) => {
-    await saveNote.current();
-    const note = await engine.noteFor(paper.doc.id);
-    await loadNotes();
-    openNote(note, paper);
+  const showPaper = (paper: NotePaper, clip?: Clip) => {
+    const next = readingOf(paper);
+    if (!next) return;
+    if (!clip) return setSource(next);
+    setSource({ ...next, page: clip.page, query: wordsOf(clip), visit: visits++ });
+  };
+  /** Changes a note, or a new one if none is given. */
+  const changeNote = async (note: Note | undefined, act: (id: number) => Promise<unknown>) => {
+    await saveDrafts();
+    const id = note?.id ?? (await engine.createNote());
+    await act(id);
+    return (await loadNotes()).find((n) => n.id === id)!;
+  };
+  const openInNotes = async (paper: Reading, note?: Note) => {
+    const ready = await changeNote(note, (id) => engine.addPapers(id, [paper.doc.id]));
+    setNoteQuery("");
+    openNote(ready, paper);
   };
   const newNote = async () => {
-    await saveNote.current();
-    const note = await engine.createNote();
-    await loadNotes();
+    const note = await changeNote(undefined, async () => {});
     setNoteQuery("");
     openNote(note);
   };
-  const quote = async (paper: Reading, passages: Passage[]) => {
-    await saveNote.current();
-    const note = await engine.quote(paper.doc.id, passages);
-    await loadNotes();
-    if (writing?.id === note.id) setWriting({ id: note.id, edit: writing.edit + 1 });
-    if (workspace === "notes" && writing?.id === note.id) return;
+  /** Says where something went, unless that is on screen. */
+  const sayAdded = (what: string, note: Note, paper?: Reading) => {
+    if (workspace === "notes" && note.id === writing) return;
     say([
       {
-        text: "Added to your notes.",
+        text: `${what} added to “${titleOf(note)}”.`,
         action: { text: "Open", run: () => openNote(note, paper) },
       },
     ]);
   };
+  const collect = async (paper: Reading, passages: Piece[], note?: Note) => {
+    const into = await changeNote(note, (id) => engine.addClip(id, paper.doc.id, passages));
+    sayAdded("Passage", into, paper);
+  };
+  const addPapers = async (docs: DocInfo[], note?: Note) => {
+    const ids = docs.map((d) => d.id);
+    sayAdded(papers(docs.length), await changeNote(note, (id) => engine.addPapers(id, ids)));
+  };
+  const removePaper = (note: Note, paper: NotePaper) =>
+    changeNote(note, (id) => engine.removePaper(id, paper.paper));
+  const removeClip = async (note: Note, clip: Clip) => {
+    await saveDrafts();
+    const now = (await engine.notes()).find((n) => n.id === note.id);
+    const whole = now?.clips.find((c) => c.id === clip.id) ?? clip;
+    await engine.removeClip(clip.id);
+    await loadNotes();
+    const undo = async () => {
+      await engine.restoreClip(note.id, whole);
+      await loadNotes();
+    };
+    say([
+      {
+        text: "Passage removed from the note.",
+        action: { text: "Undo", run: () => void undo().catch(fail) },
+      },
+    ]);
+  };
   const deleteNote = async (note: Note) => {
-    if (note.body.trim()) {
+    await saveDrafts();
+    const now = (await loadNotes()).find((n) => n.id === note.id) ?? note;
+    if (now.title.trim() || now.body.trim() || now.clips.length > 0) {
       const sure = await ask("This can't be undone.", {
-        title: `Delete the note “${titleOf(note)}”?`,
+        title: `Delete the note “${titleOf(now)}”?`,
         okLabel: "Delete",
         cancelLabel: "Keep",
       });
       if (!sure) return;
     }
-    await saveNote.current();
     await engine.deleteNote(note.id);
-    if (writing?.id === note.id) {
+    if (writing === note.id) {
       setWriting(undefined);
       setSource(undefined);
     }
@@ -375,7 +459,14 @@ export function App() {
   const beside = workspace === "library" ? reading : source;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const typing =
+        e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (e.key === "Escape" && !typing) setTool("select");
       if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key.toLowerCase() === "z" && marking && beside && !typing) {
+        e.preventDefault();
+        (e.shiftKey ? redo : undo)(beside.doc.id).catch(fail);
+      }
       const to = WORKSPACES[Number(e.key) - 1];
       if (to) {
         e.preventDefault();
@@ -390,7 +481,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [beside]);
+  }, [beside, marking, fail]);
 
   const update = async () => {
     setUpdating("Checking…");
@@ -409,22 +500,32 @@ export function App() {
     docMenu({
       docs,
       folders,
-      onNote: () => void openInNotes({ doc: unsearched(docs[0]!), page: 1, query: "" }).catch(fail),
+      notes,
+      onNote: (n) =>
+        void openInNotes({ doc: unsearched(docs[0]!), page: 1, query: "" }, n).catch(fail),
+      onAdd: (n) => void addPapers(docs, n).catch(fail),
       onMoved: changed,
       onRemove: () => void remove(docs).catch(fail),
       onError: fail,
     });
-  const menuOn = (paper: Reading) => (page: number, passages: Passage[]) => {
+  const menuOn = (paper: Reading) => (page: number, passages: Piece[]) => {
     const some = passages.length > 0;
     pageMenu({
       doc: paper.doc.id,
       onCopy: some ? () => void engine.copyPassages(paper.doc.id, passages).catch(fail) : undefined,
-      onQuote: some ? () => void quote(paper, passages).catch(fail) : undefined,
-      onNote: () => void openInNotes({ ...paper, page }).catch(fail),
+      onHighlight: some
+        ? () => void markWords(paper.doc.id, "highlight", color, passages).catch(fail)
+        : undefined,
+      notes,
+      current: workspace === "notes" ? note : undefined,
+      onNote: (n) => void openInNotes({ ...paper, page }, n).catch(fail),
+      onAdd: (n) =>
+        void (some ? collect({ ...paper, page }, passages, n) : addPapers([paper.doc], n)).catch(
+          fail,
+        ),
       onError: fail,
     });
   };
-  const note = notes.find((n) => n.id === writing?.id);
   const empty = stats?.documents === 0;
   const blank = empty && folders.length === 0 && removed.length === 0;
   const pickFolder = (path: string) => {
@@ -461,6 +562,19 @@ export function App() {
           onClick={toggleSplit}
         >
           <SplitIcon />
+        </button>
+        <button
+          className="icon toggle"
+          aria-pressed={marking}
+          aria-label="Marking tools"
+          title={marking ? "Close the marking tools" : "Highlight, draw and write on the page"}
+          disabled={empty}
+          onClick={() => {
+            if (!marking && chosen === "select") setTool("highlight");
+            setMarking(!marking);
+          }}
+        >
+          <MarkIcon />
         </button>
         <button
           className="icon"
@@ -558,7 +672,7 @@ export function App() {
             <NoteList
               notes={notes}
               query={noteQuery}
-              open={writing?.id}
+              open={writing}
               onOpen={(n) => openNote(n)}
               onNew={() => void newNote().catch(fail)}
               onMenu={(n) =>
@@ -583,7 +697,7 @@ export function App() {
             ))}
           </div>
         </Panel>
-        <div className="stack">
+        <div className="stack" ref={stack} style={{ "--note": `${share * 100}%` } as CSSProperties}>
           {/* Both stay laid out, so that papers keep their place while the other one is used. */}
           <main className="workspace" inert={workspace !== "library"}>
             {blank ? (
@@ -605,6 +719,8 @@ export function App() {
                     doc={open.doc}
                     page={open.page}
                     query={open.query}
+                    tool={tool}
+                    color={color}
                     onPage={(page) => show(at, { ...open, page })}
                     active={active && workspace === "library"}
                     onActive={() => setSide(at)}
@@ -635,6 +751,9 @@ export function App() {
                 doc={source.doc}
                 page={source.page}
                 query={source.query}
+                visit={source.visit}
+                tool={tool}
+                color={color}
                 onPage={(page) => setSource({ ...source, page })}
                 active={workspace === "notes"}
                 onActive={() => {}}
@@ -643,14 +762,25 @@ export function App() {
                 onError={fail}
               />
             )}
-            {note && writing ? (
+            {note && source && (
+              <Edge
+                label="Resize the note"
+                onDrag={(x) => {
+                  const { right, width } = stack.current!.getBoundingClientRect();
+                  setShare(Math.max(NOTE.min, Math.min(NOTE.max, (right - x) / width)));
+                }}
+                onReset={() => setShare(NOTE.start)}
+              />
+            )}
+            {note ? (
               <NoteEditor
-                key={`${writing.id} ${writing.edit}`}
+                key={note.id}
                 note={note}
-                atEnd={writing.edit > 0}
-                flush={saveNote}
                 onSaved={noteSaved}
-                onShowPaper={note.doc !== null && !source ? () => openNote(note) : undefined}
+                onShow={showPaper}
+                onRemovePaper={(p) => void removePaper(note, p).catch(fail)}
+                onRemoveClip={(c) => void removeClip(note, c).catch(fail)}
+                onChanged={() => void loadNotes().catch(fail)}
                 onDelete={() => void deleteNote(note).catch(fail)}
                 onError={fail}
               />
@@ -669,8 +799,23 @@ export function App() {
           busy={!!progress}
           onImport={(directory) => void pick(directory).catch(fail)}
           onClose={() => setSettings(false)}
-          onChanged={changed}
+          onChanged={() => {
+            forgetSteps();
+            changed();
+          }}
           onError={fail}
+        />
+      )}
+      {marking && !blank && (
+        <Palette
+          tool={tool}
+          color={color}
+          doc={beside?.doc.id}
+          onTool={setTool}
+          onColor={setColor}
+          onUndo={() => beside && void undo(beside.doc.id).catch(fail)}
+          onRedo={() => beside && void redo(beside.doc.id).catch(fail)}
+          onClose={() => setMarking(false)}
         />
       )}
       <Toasts toasts={toasts} onClose={closeToast} />
@@ -691,25 +836,16 @@ function Panel({ hidden, children }: { hidden: boolean; children: React.ReactNod
   useEffect(() => localStorage.setItem("panel", String(width)), [width]);
   const clamp = (w: number) =>
     Math.round(Math.min(PANEL.max, window.innerWidth * 0.6, Math.max(PANEL.min, w)));
-  const drag = (e: PointerEvent) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(clamp(e.clientX));
-  };
   return (
     <>
       <aside className="panel" style={{ width }} hidden={hidden}>
         {children}
       </aside>
       {!hidden && (
-        <div
-          className="edge"
-          role="separator"
-          aria-orientation="vertical"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
-          }}
-          onPointerMove={drag}
-          onDoubleClick={() => setWidth(PANEL.start)}
+        <Edge
+          label="Resize the list"
+          onDrag={(x) => setWidth(clamp(x))}
+          onReset={() => setWidth(PANEL.start)}
         />
       )}
     </>

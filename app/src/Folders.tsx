@@ -76,7 +76,11 @@ export function Folders(props: Props) {
   return (
     <nav aria-label="Folders">
       <div className="crumbs">
-        <button className="plain" aria-current={!current && !showingRemoved} onClick={() => onPick("")}>
+        <button
+          className="plain"
+          aria-current={!current && !showingRemoved}
+          onClick={() => onPick("")}
+        >
           All papers
         </button>
         {steps.map((name, i) => {
@@ -100,7 +104,8 @@ export function Folders(props: Props) {
         })}
         {showingRemoved && (
           <span>
-            ›<button className="plain" aria-current>
+            ›
+            <button className="plain" aria-current>
               Recently removed
             </button>
           </span>
@@ -134,7 +139,11 @@ export function Folders(props: Props) {
         counts.size > 0 && (
           <div className="chips">
             {[...counts].map(([path, n]) => (
-              <button key={path} title={`Search only in ${nameOf(path)}`} onClick={() => onPick(path)}>
+              <button
+                key={path}
+                title={`Search only in ${nameOf(path)}`}
+                onClick={() => onPick(path)}
+              >
                 {nameOf(path)} <span className="count">{n.toLocaleString()}</span>
               </button>
             ))}
@@ -176,16 +185,40 @@ export function Folders(props: Props) {
 
 function RefreshIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M12 7a5 5 0 1 1-1.500-3.600M12 1v3H9" strokeWidth="1.500" strokeLinecap="round" strokeLinejoin="round" />
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 7a5 5 0 1 1-1.500-3.600M12 1v3H9"
+        strokeWidth="1.500"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
 function BinIcon() {
   return (
-    <svg width="17" height="14" viewBox="0 0 17 14" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M3 3h11M6.500 3V1.500h4V3M4.500 3l.6 9.500h6.800l.6-9.500" strokeWidth="1.400" strokeLinecap="round" strokeLinejoin="round" />
+    <svg
+      width="17"
+      height="14"
+      viewBox="0 0 17 14"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        d="M3 3h11M6.500 3V1.500h4V3M4.500 3l.6 9.500h6.800l.6-9.500"
+        strokeWidth="1.400"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

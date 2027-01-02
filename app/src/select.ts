@@ -26,6 +26,10 @@ interface Spot {
   page: number;
   index: number;
 }
+/** Selected text of one page and where it is printed. */
+export interface Piece extends Passage {
+  boxes: Box[];
+}
 interface Range {
   anchor: Spot;
   focus: Spot;
@@ -69,6 +73,29 @@ function closest({ lines }: Letters, x: number, y: number, width: number, height
     if (!best || rank < best.rank) best = { line, away, rank };
   }
   return best;
+}
+
+/** The sheet at a height on screen, or the one above if it is between two. */
+export function sheetAt(pane: HTMLElement, clientY: number) {
+  let sheet: HTMLElement | undefined;
+  for (const el of pane.children) {
+    if (sheet && el.getBoundingClientRect().top > clientY) break;
+    sheet = el as HTMLElement;
+  }
+  return sheet;
+}
+
+/** One box for each line of a part of a page. */
+function outline(letters: Letters, [from, to]: [number, number]): Box[] {
+  return letters.lines.flatMap((line) => {
+    if (line.to <= from || line.from >= to) return [];
+    const some = letters.boxes
+      .slice(Math.max(line.from, from), Math.min(line.to, to))
+      .filter((b) => b[2] > b[0]);
+    if (some.length === 0) return [];
+    const [left, , right] = some.reduce(join);
+    return [[left, line.box[1], right, line.box[3]] as Box];
+  });
 }
 
 const before = (a: Spot, b: Spot) => a.page < b.page || (a.page === b.page && a.index < b.index);
@@ -115,11 +142,7 @@ export function useSelection(pane: RefObject<HTMLDivElement | null>, doc: number
   /** The letter at a place on screen, and whether that place is on printed words. */
   const at = useCallback(
     (clientX: number, clientY: number) => {
-      let sheet: HTMLElement | undefined;
-      for (const el of pane.current!.children) {
-        if (sheet && el.getBoundingClientRect().top > clientY) break;
-        sheet = el as HTMLElement;
-      }
+      const sheet = sheetAt(pane.current!, clientY);
       const page = Number(sheet?.dataset.page);
       const letters = ready.current.get(page);
       if (!sheet || !letters) return;
@@ -163,35 +186,31 @@ export function useSelection(pane: RefObject<HTMLDivElement | null>, doc: number
   );
   const clear = useCallback(() => set(undefined), [set]);
 
-  /** What to draw over a page. One box for each line. */
+  /** What to draw over a page. */
   const boxesOn = (page: number): Box[] | undefined => {
     const letters = range && ready.current.get(page);
     const within = letters && part(range, page, letters);
-    if (!within) return;
-    return letters.lines.flatMap((line) => {
-      const letter = letters.boxes
-        .slice(Math.max(line.from, within[0]), Math.min(line.to, within[1]))
-        .filter((b) => b[2] > b[0]);
-      if (line.to <= within[0] || line.from >= within[1] || letter.length === 0) return [];
-      const [left, , right] = letter.reduce(join);
-      return [[left, line.box[1], right, line.box[3]] as Box];
-    });
+    return within && outline(letters, within);
   };
 
   /** The selected text, page by page. */
-  const passages = useCallback(async (): Promise<Passage[]> => {
+  const passages = useCallback(async (): Promise<Piece[]> => {
     const range = now.current;
     if (!range) return [];
     const [start, end] = ordered(range);
-    const out: Passage[] = [];
+    const out: Piece[] = [];
     for (let page = start.page; page <= end.page; page++) {
       const letters = await load(page);
       const within = part(range, page, letters);
-      const text = within ? letters.chars.slice(...within).join("") : "";
-      if (text.trim()) out.push({ page, text });
+      if (!within) continue;
+      const text = letters.chars.slice(...within).join("");
+      if (text.trim()) out.push({ page, text, boxes: outline(letters, within) });
     }
     return out;
   }, [load]);
 
-  return { selected: !!range, load, at, start, extend, clear, boxesOn, passages };
+  /** Whether a page that is on screen has no words, as in a scan. */
+  const wordless = useCallback((page: number) => ready.current.get(page)?.lines.length === 0, []);
+
+  return { selected: !!range, load, at, start, extend, clear, boxesOn, passages, wordless };
 }

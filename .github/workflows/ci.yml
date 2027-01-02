@@ -90,10 +90,17 @@ jobs:
           # The right button moves the page, also over words.
           swift .github/scripts/right_drag.swift 600 600 600 400 || echo "::warning::could not drag"
           sleep 1; screencapture -x right-drag.png
-          # Two papers side by side, then back to one.
-          cliclick c:886,78 w:1000 c:150,330 || true
-          sleep 4; screencapture -x split.png
+          # Open the marking tools and mark words, draw a line, and take one step back.
+          cliclick c:886,78 w:1000 dd:440,420 w:200 dm:560,420 w:200 du:700,420 || true
+          osascript -e 'tell application "System Events" to keystroke "z" using command down' || true
+          sleep 1
+          cliclick dd:440,500 w:200 dm:560,500 w:200 du:700,500 || true
+          sleep 1; screencapture -x marked.png
           cliclick c:886,78 || true
+          # Two papers side by side, then back to one.
+          cliclick c:834,78 w:1000 c:150,330 || true
+          sleep 4; screencapture -x split.png
+          cliclick c:834,78 || true
           # A PDF put in the watched folder is imported by itself.
           target/release/examples/make_papers late 1 9
           cp late/paper-00000.pdf "inbox/Journal on Climate Change.pdf"
@@ -148,7 +155,8 @@ jobs:
           xattr -w com.apple.quarantine "01c1;$(printf %x "$(date +%s)");Safari;" /Applications/DadReader.app
           DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
           sleep 8
-          cliclick c:938,78; sleep 2; screencapture -x settings.png
+          # Another program may be in front: then the first click only brings the window forward.
+          cliclick c:600,78 w:800 c:938,78; sleep 2; screencapture -x settings.png
           osascript -e 'tell application "System Events" to key code 53' || true
           sleep 1; cliclick c:990,78; sleep 3; screencapture -x updating.png
           sleep 15; screencapture -x updated.png

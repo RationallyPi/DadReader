@@ -264,7 +264,7 @@ fn opens_a_library_from_before_folders() {
     let path = dir.path().join("library/library.db");
     let db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch(
-        "DROP TABLE notes; DROP TRIGGER folders_added; DROP TRIGGER folders_deleted;
+        "DROP TABLE notes; DROP TABLE note_papers; DROP TABLE clips; DROP TABLE marks; DROP TRIGGER folders_added; DROP TRIGGER folders_deleted;
          DROP VIEW live; DROP TABLE emphasis;
          DROP TRIGGER docs_added; DROP TRIGGER docs_changed; DROP TRIGGER docs_deleted;
          DROP TABLE changes;

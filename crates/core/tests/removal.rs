@@ -4,7 +4,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use dadreader_core::{ImportOptions, ImportReport, Library, Query, Watcher};
+use dadreader_core::{ImportOptions, ImportReport, Library, Mark, Query, Watcher};
 use tempfile::TempDir;
 
 struct Desk {
@@ -259,45 +259,106 @@ fn refresh_tells_deleted_files_from_moved_ones() {
 }
 
 #[test]
-fn notes_belong_to_documents_and_outlive_them() {
+fn a_note_collects_passages_from_many_papers() {
+    let desk = Desk::new();
+    desk.add("a.pdf", &["yak one"]);
+    desk.add("b.pdf", &["yak two"]);
+    desk.import();
+    let library = &desk.library;
+    let (a, b) = (desk.id("a"), desk.id("b"));
+    let id = library.create_note().unwrap();
+    let note = || library.note(id).unwrap();
+    assert_eq!(note().title, "");
+    let before = library.changes().unwrap();
+    library.add_papers(id, &[a]).unwrap();
+    let first = library.add_clip(id, a, (1, 1), "yak one").unwrap();
+    library.add_clip(id, b, (1, 2), "yak two").unwrap();
+    library.save_comment(first, "Good").unwrap();
+    library.save_note(id, "Yaks", "All of them").unwrap();
+    assert!(library.changes().unwrap() > before);
+    let clips: Vec<_> = note()
+        .clips
+        .into_iter()
+        .map(|c| (c.name, c.doc, c.page, c.last_page, c.passage, c.comment))
+        .collect();
+    let clip = |name: &str, doc, last, text: &str, comment: &str| {
+        (name.into(), Some(doc), 1, last, text.into(), comment.into())
+    };
+    assert_eq!(
+        clips,
+        [
+            clip("a", a, 1, "yak one", "Good"),
+            clip("b", b, 2, "yak two", "")
+        ]
+    );
+    assert_eq!(note().papers.len(), 2);
+
+    // A paper stays listed while there are passages from it.
+    let clip = note().clips[0].clone();
+    library.remove_paper(id, &clip.paper).unwrap();
+    assert_eq!(note().papers.len(), 2);
+    library.remove_clip(first).unwrap();
+    library.remove_paper(id, &clip.paper).unwrap();
+    assert_eq!((note().clips.len(), note().papers.len()), (1, 1));
+    library.restore_clip(id, &clip).unwrap();
+    assert_eq!(note().clips[0], clip);
+    assert_eq!(note().papers.len(), 2);
+
+    // Passages say where they came from even without the paper, and find it again.
+    library.remove_documents(&[a]).unwrap();
+    library.purge(0).unwrap();
+    let left = &note().clips[0];
+    assert_eq!((left.name.as_str(), left.doc), ("a", None));
+    desk.import();
+    assert_eq!(note().clips[0].doc, Some(desk.id("a")));
+
+    library.delete_note(id).unwrap();
+    assert!(library.notes().unwrap().is_empty());
+    assert!(library.save_note(id, "x", "").is_err());
+    assert!(library.add_clip(id, b, (1, 1), "x").is_err());
+}
+
+#[test]
+fn notes_keep_another_library_from_taking_this_place() {
+    let desk = Desk::new();
+    desk.library.create_note().unwrap();
+    desk.add("a.pdf", &["yak one"]);
+    let other = Library::open(desk.at("other")).unwrap();
+    import(&other, &desk.at("papers"));
+    fs::create_dir(desk.at("cloud")).unwrap();
+    let home = other.set_home(&desk.at("cloud"), |_| {}).unwrap();
+    assert!(desk.library.set_home(&home, |_| {}).is_err());
+}
+
+#[test]
+fn marks_stay_with_their_paper() {
     let desk = Desk::new();
     desk.add("a.pdf", &["yak one"]);
     desk.import();
     let library = &desk.library;
     let a = desk.id("a");
-    let note = library.note_for(a).unwrap();
-    assert_eq!((note.title.as_str(), note.doc), ("a", Some(a)));
-    assert_eq!(library.note_for(a).unwrap().id, note.id);
-    library.quote(a, 1, "yak one").unwrap();
-    library.save_note(note.id, "My a", "First\n").unwrap();
-    let quoted = library.quote(a, 3, "goats").unwrap();
-    assert_eq!(
-        (quoted.title.as_str(), quoted.body.as_str()),
-        ("My a", "First\n\n“goats” (p. 3)\n")
-    );
-    let before = library.changes().unwrap();
-    let own = library.create_note().unwrap();
-    assert!(library.changes().unwrap() > before);
-    assert_eq!(library.notes().unwrap().len(), 2);
-    library.delete_note(own.id).unwrap();
-    assert!(library.save_note(own.id, "x", "").is_err());
+    let mut mark = Mark {
+        id: 0,
+        page: 1,
+        kind: "highlight".into(),
+        color: "yellow".into(),
+        shape: "[[0.1,0.1,0.2,0.2]]".into(),
+        text: "yak".into(),
+    };
+    mark.id = library.save_mark(a, &mark).unwrap();
+    assert_eq!(library.marks(a).unwrap(), [mark.clone()]);
+    mark.color = "green".into();
+    library.save_mark(a, &mark).unwrap();
+    assert_eq!(library.marks(a).unwrap(), [mark.clone()]);
+    library.remove_mark(mark.id).unwrap();
+    assert!(library.marks(a).unwrap().is_empty());
+    assert_eq!(library.save_mark(a, &mark).unwrap(), mark.id);
 
     library.remove_documents(&[a]).unwrap();
-    assert_eq!(library.notes().unwrap()[0].doc, None);
-    library.restore_documents(&[a]).unwrap();
-    assert_eq!(library.notes().unwrap()[0].doc, Some(a));
-    library.remove_documents(&[a]).unwrap();
+    assert!(library.save_mark(a, &mark).is_err());
     library.purge(0).unwrap();
-    let left = library.notes().unwrap();
-    assert_eq!((left.len(), left[0].doc), (1, None));
-    assert_eq!(left[0].body, quoted.body);
-
-    // Notes alone also keep another library from taking this one's place.
-    let other = Library::open(desk.at("other")).unwrap();
-    import(&other, &desk.at("papers"));
-    fs::create_dir(desk.at("cloud")).unwrap();
-    let home = other.set_home(&desk.at("cloud"), |_| {}).unwrap();
-    assert!(library.set_home(&home, |_| {}).is_err());
+    desk.import();
+    assert_eq!(library.marks(desk.id("a")).unwrap(), [mark]);
 }
 
 #[test]

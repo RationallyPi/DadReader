@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dadreader_core::{
-    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, Missing, Note, PageHits,
-    Progress, Query, Removed, SearchResults, Snippet, Stats, WorkerCommand,
+    Clip, Details, DocInfo, Folder, ImportOptions, ImportReport, Library, Mark, Missing, Note,
+    PageHits, Progress, Query, Removed, SearchResults, Snippet, Stats, WorkerCommand,
 };
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, RunEvent, State};
@@ -266,18 +266,22 @@ async fn copy_passages(
     .await
 }
 
-/// Adds what was selected to the note about the document.
+/// Adds what was selected to a note.
 #[tauri::command]
-async fn quote(
+async fn add_clip(
     app: AppHandle,
     shared: State<'_, Shared>,
+    note: i64,
     doc: i64,
     passages: Vec<Passage>,
-) -> Result<Note, String> {
+) -> Result<i64, String> {
     with_library(app, &shared, move |l| {
-        let quoted = readable(l, doc, &passages)?;
-        let page = passages.first().map_or(1, |p| p.page);
-        l.quote(doc, page, &quoted).map_err(text)
+        let (Some(first), Some(last)) = (passages.first(), passages.last()) else {
+            return Err("Nothing is selected.".into());
+        };
+        let passage = readable(l, doc, &passages)?;
+        l.add_clip(note, doc, (first.page, last.page), &passage)
+            .map_err(text)
     })
     .await
 }
@@ -288,13 +292,8 @@ async fn notes(app: AppHandle, shared: State<'_, Shared>) -> Result<Vec<Note>, S
 }
 
 #[tauri::command]
-async fn create_note(app: AppHandle, shared: State<'_, Shared>) -> Result<Note, String> {
+async fn create_note(app: AppHandle, shared: State<'_, Shared>) -> Result<i64, String> {
     with_library(app, &shared, |l| l.create_note().map_err(text)).await
-}
-
-#[tauri::command]
-async fn note_for(app: AppHandle, shared: State<'_, Shared>, doc: i64) -> Result<Note, String> {
-    with_library(app, &shared, move |l| l.note_for(doc).map_err(text)).await
 }
 
 #[tauri::command]
@@ -314,6 +313,83 @@ async fn save_note(
 #[tauri::command]
 async fn delete_note(app: AppHandle, shared: State<'_, Shared>, id: i64) -> Result<(), String> {
     with_library(app, &shared, move |l| l.delete_note(id).map_err(text)).await
+}
+
+#[tauri::command]
+async fn add_papers(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    note: i64,
+    docs: Vec<i64>,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.add_papers(note, &docs).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_paper(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    note: i64,
+    paper: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.remove_paper(note, &paper).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_comment(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    clip: i64,
+    comment: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.save_comment(clip, &comment).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_clip(app: AppHandle, shared: State<'_, Shared>, clip: i64) -> Result<(), String> {
+    with_library(app, &shared, move |l| l.remove_clip(clip).map_err(text)).await
+}
+
+#[tauri::command]
+async fn restore_clip(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    note: i64,
+    clip: Clip,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.restore_clip(note, &clip).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn marks(app: AppHandle, shared: State<'_, Shared>, doc: i64) -> Result<Vec<Mark>, String> {
+    with_library(app, &shared, move |l| l.marks(doc).map_err(text)).await
+}
+
+#[tauri::command]
+async fn save_mark(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    mark: Mark,
+) -> Result<i64, String> {
+    with_library(app, &shared, move |l| l.save_mark(doc, &mark).map_err(text)).await
+}
+
+#[tauri::command]
+async fn remove_mark(app: AppHandle, shared: State<'_, Shared>, id: i64) -> Result<(), String> {
+    with_library(app, &shared, move |l| l.remove_mark(id).map_err(text)).await
 }
 
 /// Pages of one document that match what is typed into its own search box.
@@ -541,12 +617,19 @@ fn main() {
             find_in,
             page_text,
             copy_passages,
-            quote,
+            add_clip,
             notes,
             create_note,
-            note_for,
             save_note,
             delete_note,
+            add_papers,
+            remove_paper,
+            save_comment,
+            remove_clip,
+            restore_clip,
+            marks,
+            save_mark,
+            remove_mark,
             remove_documents,
             restore_documents,
             removed,
