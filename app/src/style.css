@@ -792,50 +792,43 @@ header .toggle[aria-pressed="true"] {
 }
 .sources li {
   display: flex;
-  align-items: start;
+  align-items: center;
+  border-radius: 8px;
 }
-.sources li button:first-child,
-.source button:first-child {
+.sources li.pointed {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+.sources li button:first-child {
   flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   min-width: 0;
-  text-align: left;
-  white-space: normal;
-  color: var(--accent);
+}
+.swatch {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
 }
 .clip {
-  margin-top: 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
+  margin-top: 18px;
+  padding: 0;
+  border: none;
 }
 .clip blockquote {
   margin: 0;
   padding-left: 11px;
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid;
+  border-radius: 2px;
+  cursor: default;
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
-.source {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 0 4px;
-  position: relative;
-  margin: 6px 0;
-  padding-right: 26px;
-  font-size: 13px;
-}
-.source .meta {
-  padding: 3px 6px;
-}
-.source .remove {
-  position: absolute;
-  top: 0;
-  right: 0;
-}
 .clip .grow {
-  padding: 0 6px;
+  margin-top: 6px;
+  padding-left: 14px;
+  color: var(--dim);
   font-size: 14px;
 }
 .one-line {

@@ -87,6 +87,19 @@ export function docMenu(menu: DocMenu) {
   popup(items).catch(fail);
 }
 
+/** For a right click on a passage in a note. */
+export function clipMenu(inLibrary: boolean, onOpen: () => void, onRemove: () => void) {
+  return popup([
+    {
+      text: inLibrary ? "Open in source" : "The source is no longer in your library",
+      enabled: inLibrary,
+      action: onOpen,
+    },
+    { item: "Separator" },
+    { text: "Remove from this note", action: onRemove },
+  ]);
+}
+
 interface PageMenu {
   doc: number;
   /** Given when text is selected. */

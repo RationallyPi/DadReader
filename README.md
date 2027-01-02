@@ -18,8 +18,9 @@ Everything stays on your computer.
   undo and an eraser. Drag the top of the toolbar to move it. Marks are kept in the library; the PDF itself never
   changes, so other programs don't show them.
 - **Notes:** switch between Library and Notes at the bottom of the left side. A note can collect passages from any
-  number of papers: select text, right-click, and choose **Add to note**. Each passage keeps its paper, page and date,
-  and a click on its source goes back to it. Right-click a paper and choose **Open in notes** to write next to it, and
+  number of papers: select text, right-click, and choose **Add to note**. Every paper in a note has
+  its own colour: the line beside a passage shows which paper it is from. Click a paper at the top of the note to open
+  it, or right-click a passage and choose **Open in source** to go to the place it was copied from. Right-click a paper and choose **Open in notes** to write next to it, and
   drag the line between them to resize. Notes save by themselves and are kept with the library.
 - **Order of results:** pages with your words in a heading come first, then bold text. Papers that only mention
   them in their references come last.

@@ -30,6 +30,8 @@ pub struct NotePaper {
     pub name: String,
     pub folder: Option<String>,
     pub page_count: Option<i64>,
+    /// Which colour it has in this note. No two papers share one.
+    pub color: i64,
 }
 
 /// A passage and where it came from.
@@ -59,11 +61,25 @@ fn touch(conn: &Connection, note: i64) -> Result<()> {
     Ok(())
 }
 
+/// The first colour that no paper in the note has.
+fn free_color(conn: &Connection, note: i64) -> Result<i64> {
+    let mut q =
+        conn.prepare_cached("SELECT color FROM note_papers WHERE note = ?1 ORDER BY color")?;
+    let mut free = 0;
+    for color in q.query_map([note], |r| r.get::<_, i64>(0))? {
+        if color? == free {
+            free += 1;
+        }
+    }
+    Ok(free)
+}
+
 fn attach(conn: &Connection, note: i64, doc: i64) -> Result<()> {
     let added = conn.execute(
-        "INSERT INTO note_papers (note, paper, name) SELECT ?1, hash, name FROM live WHERE id = ?2
+        "INSERT INTO note_papers (note, paper, name, color)
+         SELECT ?1, hash, name, ?3 FROM live WHERE id = ?2
          ON CONFLICT DO UPDATE SET name = excluded.name",
-        [note, doc],
+        [note, doc, free_color(conn, note)?],
     )?;
     if added == 0 {
         return Err(Error::NoSuchDocument);
@@ -88,7 +104,7 @@ impl Library {
              ORDER BY changed_at DESC, id DESC",
         )?;
         let mut papers = store.conn.prepare_cached(
-            "SELECT live.id, note_papers.name, live.folder, live.pages, paper
+            "SELECT live.id, note_papers.name, live.folder, live.pages, paper, color
              FROM note_papers LEFT JOIN live ON live.hash = paper
              WHERE note = ?1 ORDER BY note_papers.rowid",
         )?;
@@ -117,6 +133,7 @@ impl Library {
                     folder: r.get(2)?,
                     page_count: r.get(3)?,
                     paper: r.get(4)?,
+                    color: r.get(5)?,
                 })
             })?;
             note.papers = rows.collect::<Result<_, _>>()?;
@@ -234,8 +251,8 @@ impl Library {
         let tx = store.conn.transaction()?;
         touch(&tx, note)?;
         tx.execute(
-            "INSERT OR IGNORE INTO note_papers (note, paper, name) VALUES (?1, ?2, ?3)",
-            params![note, clip.paper, clip.name],
+            "INSERT OR IGNORE INTO note_papers (note, paper, name, color) VALUES (?1, ?2, ?3, ?4)",
+            params![note, clip.paper, clip.name, free_color(&tx, note)?],
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO clips

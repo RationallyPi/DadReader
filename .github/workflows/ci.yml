@@ -113,6 +113,11 @@ jobs:
           sleep 3
           osascript -e 'tell application "System Events" to keystroke "my own words"' || true
           sleep 2; screencapture -x notes.png
+          # Select words in the paper next to the note, and choose Add to this note.
+          cliclick dd:400,330 w:200 dm:450,330 w:200 du:520,330 w:400 rc:450,330 w:1200 || true
+          screencapture -x note-menu.png
+          cliclick c:500,384 || true
+          sleep 2; screencapture -x clip.png
           osascript -e 'tell application "System Events" to keystroke "1" using command down' || true
           sleep 1
           # Right-click a result and choose Open in Finder.

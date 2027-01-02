@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::text::Page;
 use crate::{Error, Result};
 
-const FORMAT: i64 = 5;
+const FORMAT: i64 = 6;
 /// Added in format 2. Folders are listed here so that empty ones are remembered too.
 const FOLDERS: &str = "
 CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -101,6 +101,14 @@ CREATE TRIGGER clips_deleted AFTER DELETE ON clips BEGIN UPDATE changes SET n = 
 CREATE TRIGGER marks_added AFTER INSERT ON marks BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER marks_changed AFTER UPDATE ON marks BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER marks_deleted AFTER DELETE ON marks BEGIN UPDATE changes SET n = n + 1; END;
+";
+/// Added in format 6. Each paper in a note has its own colour, counted from zero.
+const PAPER_COLORS: &str = "
+ALTER TABLE note_papers ADD COLUMN color INTEGER NOT NULL DEFAULT 0;
+UPDATE note_papers SET color = (
+    SELECT count(*) FROM note_papers AS p
+    WHERE p.note = note_papers.note AND p.rowid < note_papers.rowid
+);
 ";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
@@ -198,7 +206,10 @@ impl Store {
             if found < 4 {
                 tx.execute_batch(NOTES)?;
             }
-            tx.execute_batch(CLIPS_AND_MARKS)?;
+            if found < 5 {
+                tx.execute_batch(CLIPS_AND_MARKS)?;
+            }
+            tx.execute_batch(PAPER_COLORS)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }

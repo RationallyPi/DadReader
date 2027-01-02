@@ -105,6 +105,8 @@ export interface NotePaper {
   name: string;
   folder: string | null;
   page_count: number | null;
+  /** Counted from zero. No two papers in a note share one. */
+  color: number;
 }
 /** A passage and where it came from. */
 export interface Clip {

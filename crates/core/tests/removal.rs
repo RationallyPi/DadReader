@@ -291,7 +291,12 @@ fn a_note_collects_passages_from_many_papers() {
             clip("b", b, 2, "yak two", "")
         ]
     );
-    assert_eq!(note().papers.len(), 2);
+    let colors = || -> Vec<_> {
+        let all = note().papers.into_iter();
+        all.map(|p| (p.name, p.color)).collect()
+    };
+    let both = [("a".to_string(), 0), ("b".to_string(), 1)];
+    assert_eq!(colors(), both);
 
     // A paper stays listed while there are passages from it.
     let clip = note().clips[0].clone();
@@ -300,9 +305,10 @@ fn a_note_collects_passages_from_many_papers() {
     library.remove_clip(first).unwrap();
     library.remove_paper(id, &clip.paper).unwrap();
     assert_eq!((note().clips.len(), note().papers.len()), (1, 1));
+    assert_eq!(colors(), both[1..], "the other one keeps its colour");
     library.restore_clip(id, &clip).unwrap();
     assert_eq!(note().clips[0], clip);
-    assert_eq!(note().papers.len(), 2);
+    assert!(both.iter().all(|c| colors().contains(c)));
 
     // Passages say where they came from even without the paper, and find it again.
     library.remove_documents(&[a]).unwrap();

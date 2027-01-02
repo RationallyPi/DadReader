@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type TextareaHTMLAttributes } from "react";
 import * as engine from "./engine";
 import type { Clip, Note, NotePaper } from "./engine";
+import { clipMenu } from "./menu";
 
 const SAVE_AFTER_MS = 300;
 /** More papers than this start folded away. */
-const FEW_PAPERS = 4;
+const FEW_PAPERS = 12;
+/** Hues that are easy to tell apart. */
+const HUES = [160, 30, 260, 85, 340, 215, 125, 300, 0, 55];
+/** A colour for each paper in a note. After the first ten they get closer together. */
+function inkOf(color: number) {
+  const hue = HUES[color % HUES.length]!;
+  const round = Math.floor(color / HUES.length);
+  return `oklch(${round % 2 ? 0.5 : 0.7} 0.15 ${hue + 15 * Math.ceil(round / 2)})`;
+}
 
 export const UNTITLED = "Untitled";
 export const titleOf = (note: Note) => note.title.trim() || UNTITLED;
@@ -188,6 +197,8 @@ export function NoteEditor(props: EditorProps) {
     clips.current = note.clips.length;
   }, [note.clips.length]);
 
+  /** The paper whose passage is pointed at. */
+  const [pointed, setPointed] = useState<string>();
   const used = new Set(note.clips.map((c) => c.paper));
   const paperOf = (clip: Clip) => note.papers.find((p) => p.paper === clip.paper);
   return (
@@ -216,14 +227,15 @@ export function NoteEditor(props: EditorProps) {
             {!folded && (
               <ul>
                 {note.papers.map((p) => (
-                  <li key={p.paper}>
+                  <li key={p.paper} className={p.paper === pointed ? "pointed" : undefined}>
                     <button
                       className="plain"
                       disabled={p.doc === null}
                       title={p.doc === null ? "No longer in your library" : `Open ${p.name}`}
                       onClick={() => onShow(p)}
                     >
-                      {p.name}
+                      <span className="swatch" style={{ background: inkOf(p.color) }} />
+                      <span className="one-line">{p.name}</span>
                     </button>
                     {!used.has(p.paper) && (
                       <button
@@ -252,6 +264,8 @@ export function NoteEditor(props: EditorProps) {
           <ClipCard
             key={clip.id}
             clip={clip}
+            ink={inkOf(paperOf(clip)?.color ?? 0)}
+            onPoint={(on) => setPointed(on ? clip.paper : undefined)}
             onShow={() => {
               const paper = paperOf(clip);
               if (paper) onShow(paper, clip);
@@ -268,13 +282,17 @@ export function NoteEditor(props: EditorProps) {
 
 interface ClipProps {
   clip: Clip;
+  /** The colour of its paper. */
+  ink: string;
+  onPoint: (on: boolean) => void;
   onShow: () => void;
   onRemove: () => void;
   onChanged: () => void;
   onError: (message: string) => void;
 }
 
-function ClipCard({ clip, onShow, onRemove, onChanged, onError }: ClipProps) {
+function ClipCard(props: ClipProps) {
+  const { clip, ink, onPoint, onShow, onRemove, onChanged, onError } = props;
   const [comment, write] = useDraft(
     clip.comment,
     async (next) => {
@@ -283,31 +301,22 @@ function ClipCard({ clip, onShow, onRemove, onChanged, onError }: ClipProps) {
     },
     onError,
   );
-  const gone = clip.doc === null;
   return (
-    <article className="clip">
-      <blockquote>{clip.passage}</blockquote>
-      <div className="source">
-        <button
-          className="plain"
-          disabled={gone}
-          title={gone ? "No longer in your library" : "Show this in the paper"}
-          onClick={onShow}
-        >
-          {clip.name}
-        </button>
-        <span className="meta">
-          {pagesOf(clip)} · added {day(clip.added_at)}
-        </span>
-        <button
-          className="plain remove"
-          title="Remove this passage"
-          aria-label="Remove this passage"
-          onClick={onRemove}
-        >
-          ×
-        </button>
-      </div>
+    <article
+      className="clip"
+      onPointerEnter={() => onPoint(true)}
+      onPointerLeave={() => onPoint(false)}
+    >
+      <blockquote
+        style={{ borderColor: ink }}
+        title={`${clip.name}\n${pagesOf(clip)} · added ${day(clip.added_at)}`}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          clipMenu(clip.doc !== null, onShow, onRemove).catch((e) => onError(String(e)));
+        }}
+      >
+        {clip.passage}
+      </blockquote>
       <Grow
         placeholder="Add a comment"
         aria-label="Comment"
