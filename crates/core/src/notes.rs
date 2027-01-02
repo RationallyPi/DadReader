@@ -14,6 +14,8 @@ pub struct Note {
     /// Empty until it is given one.
     pub title: String,
     pub body: String,
+    /// Empty if it is in none.
+    pub folder: String,
     /// Seconds since 1970.
     pub changed_at: i64,
     /// Every paper it is about, in the order they were added.
@@ -100,7 +102,7 @@ impl Library {
     fn read_notes(&self, only: Option<i64>) -> Result<Vec<Note>> {
         let store = self.store();
         let mut q = store.conn.prepare_cached(
-            "SELECT id, title, body, changed_at FROM notes WHERE ?1 IS NULL OR id = ?1
+            "SELECT id, title, body, changed_at, folder FROM notes WHERE ?1 IS NULL OR id = ?1
              ORDER BY changed_at DESC, id DESC",
         )?;
         let mut papers = store.conn.prepare_cached(
@@ -120,6 +122,7 @@ impl Library {
                 title: r.get(1)?,
                 body: r.get(2)?,
                 changed_at: r.get(3)?,
+                folder: r.get(4)?,
                 papers: Vec::new(),
                 clips: Vec::new(),
             })
@@ -170,6 +173,27 @@ impl Library {
         store.conn.execute(
             "UPDATE notes SET title = ?2, body = ?3 WHERE id = ?1",
             params![id, title, body],
+        )?;
+        Ok(())
+    }
+
+    /// Puts a note in a folder, or in none if the name is empty.
+    pub fn move_note(&self, id: i64, folder: &str) -> Result<()> {
+        let moved = self.store().conn.execute(
+            "UPDATE notes SET folder = ?2 WHERE id = ?1",
+            params![id, folder.trim()],
+        )?;
+        if moved == 0 {
+            return Err(Error::NoSuchNote);
+        }
+        Ok(())
+    }
+
+    /// Renames a folder of notes. If the new name is taken, the two become one.
+    pub fn rename_note_folder(&self, from: &str, to: &str) -> Result<()> {
+        self.store().conn.execute(
+            "UPDATE notes SET folder = ?2 WHERE folder = ?1",
+            params![from, to.trim()],
         )?;
         Ok(())
     }

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::text::Page;
 use crate::{Error, Result};
 
-const FORMAT: i64 = 6;
+const FORMAT: i64 = 7;
 /// Added in format 2. Folders are listed here so that empty ones are remembered too.
 const FOLDERS: &str = "
 CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -110,6 +110,8 @@ UPDATE note_papers SET color = (
     WHERE p.note = note_papers.note AND p.rowid < note_papers.rowid
 );
 ";
+/// Added in format 7. A folder of notes is there as long as a note is in it.
+const NOTE_FOLDERS: &str = "ALTER TABLE notes ADD COLUMN folder TEXT NOT NULL DEFAULT '';";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
 
@@ -209,7 +211,10 @@ impl Store {
             if found < 5 {
                 tx.execute_batch(CLIPS_AND_MARKS)?;
             }
-            tx.execute_batch(PAPER_COLORS)?;
+            if found < 6 {
+                tx.execute_batch(PAPER_COLORS)?;
+            }
+            tx.execute_batch(NOTE_FOLDERS)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }

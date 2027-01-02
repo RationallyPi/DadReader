@@ -1,21 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Browse } from "./Browse";
 import { Edge } from "./Edge";
 import * as engine from "./engine";
 import { Folders } from "./Folders";
 import { childrenOf, nameOf } from "./paths";
-import {
-  LibraryIcon,
-  MarkIcon,
-  NotesIcon,
-  PanelIcon,
-  SettingsIcon,
-  SplitIcon,
-  UpdateIcon,
-} from "./Icons";
+import { MarkIcon, NotesIcon, PanelIcon, SettingsIcon, SplitIcon, UpdateIcon } from "./Icons";
 import { docMenu, pageMenu, popup } from "./menu";
 import { forgetSteps, markWords, redo, undo, type Tool } from "./marking";
 import { NoteEditor, NoteList, saveDrafts, titleOf } from "./Notes";
@@ -41,9 +33,8 @@ import type {
 
 /** Wait for a pause in typing before opening a paper, so they don't flash past. */
 const OPEN_AFTER_MS = 250;
-const PANEL = { start: 360, min: 260, max: 720 };
-/** How much of the width a note takes beside its paper. */
-const NOTE = { start: 0.5, min: 0.22, max: 0.78 };
+const PANEL_MIN = 260;
+const PANEL_MAX = 900;
 
 /** The page being read, and the search it came from. */
 interface Reading {
@@ -59,13 +50,6 @@ type Side = 0 | 1;
 type Readings = [Reading | undefined, Reading | undefined];
 const other = (side: Side): Side => (side === 0 ? 1 : 0);
 
-/** What the window is being used for. Switched at the bottom of the panel. */
-type Workspace = "library" | "notes";
-const WORKSPACES = [
-  { name: "library", title: "Library", Icon: LibraryIcon },
-  { name: "notes", title: "Notes", Icon: NotesIcon },
-] as const;
-
 const unsearched = (doc: DocInfo): Doc => ({
   ...doc,
   pages: [],
@@ -79,7 +63,6 @@ interface FoundIn {
   results: Found;
 }
 const keyOf = (f: FoundIn) => JSON.stringify([f.query, f.folder]);
-const MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
 let nextToast = 1;
 let visits = 1;
 
@@ -110,19 +93,11 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
   const [settings, setSettings] = useState(false);
-  const [workspace, setWorkspace] = useState<Workspace>(() =>
-    localStorage.getItem("workspace") === "notes" ? "notes" : "library",
-  );
-  useEffect(() => localStorage.setItem("workspace", workspace), [workspace]);
+  const [showNotes, setShowNotes] = useState(() => localStorage.getItem("show-notes") === "yes");
+  useEffect(() => localStorage.setItem("show-notes", showNotes ? "yes" : "no"), [showNotes]);
   const [notes, setNotes] = useState<Note[]>([]);
-  const [noteQuery, setNoteQuery] = useState("");
-  /** The note being written. */
+  /** The note in the sidebar. Without one, it lists them all. */
   const [writing, setWriting] = useState<number>();
-  const [share, setShare] = useState(() => Number(localStorage.getItem("note")) || NOTE.start);
-  useEffect(() => localStorage.setItem("note", String(share)), [share]);
-  const stack = useRef<HTMLDivElement>(null);
-  /** The paper next to the note. */
-  const [source, setSource] = useState<Reading>();
   /** What the left button does on a page. Marking tools are only there while `marking`. */
   const [marking, setMarking] = useState(false);
   const [chosen, setTool] = useState<Tool>("highlight");
@@ -248,7 +223,6 @@ export function App() {
       a && ids.includes(a.doc.id) ? undefined : a,
       b && ids.includes(b.doc.id) ? undefined : b,
     ]);
-    setSource((old) => (old && ids.includes(old.doc.id) ? undefined : old));
     const what = docs.length === 1 ? `“${docs[0]!.name}” was` : `${papers(docs.length)} were`;
     say([
       {
@@ -301,6 +275,8 @@ export function App() {
   };
 
   const note = notes.find((n) => n.id === writing);
+  /** The note on screen, which is where things are added. */
+  const current = showNotes ? note : undefined;
   const loadNotes = async () => {
     const all = await engine.notes();
     setNotes(all);
@@ -319,20 +295,20 @@ export function App() {
           query: "",
         }
       : undefined;
-  const openNote = (note: Note, paper?: Reading) => {
+  const openNote = (note: Note) => {
     setWriting(note.id);
-    setWorkspace("notes");
-    setSource((old) => {
-      if (paper) return paper;
-      if (old && note.papers.some((p) => p.doc === old.doc.id)) return old;
-      return readingOf(note.papers.find((p) => p.doc !== null));
-    });
+    setShowNotes(true);
   };
+  /** Opens a paper from a note, on the side where it already is if it is open. */
   const showPaper = (paper: NotePaper, clip?: Clip) => {
     const next = readingOf(paper);
     if (!next) return;
-    if (!clip) return setSource(next);
-    setSource({ ...next, page: clip.page, query: wordsOf(clip), visit: visits++ });
+    const isOn = (at: Side) => readings[at]?.doc.id === paper.doc;
+    const at = split && !isOn(side) && isOn(other(side)) ? other(side) : side;
+    setSide(at);
+    if (!clip && isOn(at)) return;
+    opened.current = found ? keyOf(found) : "";
+    show(at, clip ? { ...next, page: clip.page, query: wordsOf(clip), visit: visits++ } : next);
   };
   /** Changes a note, or a new one if none is given. */
   const changeNote = async (note: Note | undefined, act: (id: number) => Promise<unknown>) => {
@@ -342,32 +318,35 @@ export function App() {
     return (await loadNotes()).find((n) => n.id === id)!;
   };
   const openInNotes = async (paper: Reading, note?: Note) => {
-    const ready = await changeNote(note, (id) => engine.addPapers(id, [paper.doc.id]));
-    setNoteQuery("");
-    openNote(ready, paper);
+    openNote(await changeNote(note, (id) => engine.addPapers(id, [paper.doc.id])));
+    if (!readings.some((r) => r?.doc.id === paper.doc.id)) openPage(paper);
   };
-  const newNote = async () => {
-    const note = await changeNote(undefined, async () => {});
-    setNoteQuery("");
-    openNote(note);
-  };
-  /** Says where something went, unless that is on screen. */
-  const sayAdded = (what: string, note: Note, paper?: Reading) => {
-    if (workspace === "notes" && note.id === writing) return;
+  const newNote = async (folder: string) =>
+    openNote(await changeNote(undefined, (id) => engine.moveNote(id, folder)));
+  /** Shows a new note. For one that was there already, says where something went. */
+  const added = (what: string, into: Note, isNew: boolean) => {
+    if (into.id === current?.id) return;
+    if (isNew || (showNotes && !current)) return openNote(into);
     say([
       {
-        text: `${what} added to “${titleOf(note)}”.`,
-        action: { text: "Open", run: () => openNote(note, paper) },
+        text: `${what} added to “${titleOf(into)}”.`,
+        action: { text: "Open", run: () => openNote(into) },
       },
     ]);
   };
-  const collect = async (paper: Reading, passages: Piece[], note?: Note) => {
-    const into = await changeNote(note, (id) => engine.addClip(id, paper.doc.id, passages));
-    sayAdded("Passage", into, paper);
-  };
+  const collect = async (doc: number, passages: Piece[], note?: Note) =>
+    added("Passage", await changeNote(note, (id) => engine.addClip(id, doc, passages)), !note);
   const addPapers = async (docs: DocInfo[], note?: Note) => {
     const ids = docs.map((d) => d.id);
-    sayAdded(papers(docs.length), await changeNote(note, (id) => engine.addPapers(id, ids)));
+    added(papers(docs.length), await changeNote(note, (id) => engine.addPapers(id, ids)), !note);
+  };
+  const moveNote = async (note: Note, folder: string) => {
+    await engine.moveNote(note.id, folder);
+    await loadNotes();
+  };
+  const renameNoteFolder = async (from: string, to: string) => {
+    await engine.renameNoteFolder(from, to);
+    await loadNotes();
   };
   const removePaper = (note: Note, paper: NotePaper) =>
     changeNote(note, (id) => engine.removePaper(id, paper.paper));
@@ -400,10 +379,7 @@ export function App() {
       if (!sure) return;
     }
     await engine.deleteNote(note.id);
-    if (writing === note.id) {
-      setWriting(undefined);
-      setSource(undefined);
-    }
+    if (writing === note.id) setWriting(undefined);
     await loadNotes();
   };
   const noteSaved = useCallback((id: number, title: string, body: string) => {
@@ -456,32 +432,26 @@ export function App() {
     return () => void listening.then((stop) => stop());
   }, [add]);
 
-  const beside = workspace === "library" ? reading : source;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing =
         e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       if (e.key === "Escape" && !typing) setTool("select");
       if (!(e.metaKey || e.ctrlKey)) return;
-      if (e.key.toLowerCase() === "z" && marking && beside && !typing) {
+      if (e.key.toLowerCase() === "z" && marking && reading && !typing) {
         e.preventDefault();
-        (e.shiftKey ? redo : undo)(beside.doc.id).catch(fail);
-      }
-      const to = WORKSPACES[Number(e.key) - 1];
-      if (to) {
-        e.preventDefault();
-        setWorkspace(to.name);
+        (e.shiftKey ? redo : undo)(reading.doc.id).catch(fail);
       }
       if (e.key.toLowerCase() !== "f") return;
       // Without Shift, the open paper's own search takes it.
-      if (beside && !e.shiftKey) return;
+      if (reading && !e.shiftKey) return;
       e.preventDefault();
       setPanel(true);
       requestAnimationFrame(() => searchBox.current?.select());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [beside, marking, fail]);
+  }, [reading, marking, fail]);
 
   const update = async () => {
     setUpdating("Checking…");
@@ -501,6 +471,7 @@ export function App() {
       docs,
       folders,
       notes,
+      current,
       onNote: (n) =>
         void openInNotes({ doc: unsearched(docs[0]!), page: 1, query: "" }, n).catch(fail),
       onAdd: (n) => void addPapers(docs, n).catch(fail),
@@ -517,12 +488,10 @@ export function App() {
         ? () => void markWords(paper.doc.id, "highlight", color, passages).catch(fail)
         : undefined,
       notes,
-      current: workspace === "notes" ? note : undefined,
+      current,
       onNote: (n) => void openInNotes({ ...paper, page }, n).catch(fail),
       onAdd: (n) =>
-        void (some ? collect({ ...paper, page }, passages, n) : addPapers([paper.doc], n)).catch(
-          fail,
-        ),
+        void (some ? collect(paper.doc.id, passages, n) : addPapers([paper.doc], n)).catch(fail),
       onError: fail,
     });
   };
@@ -558,7 +527,7 @@ export function App() {
           aria-pressed={split}
           aria-label="Split screen"
           title={split ? "Back to one paper" : "Split screen: read two papers side by side"}
-          disabled={empty || workspace === "notes"}
+          disabled={empty}
           onClick={toggleSplit}
         >
           <SplitIcon />
@@ -594,37 +563,32 @@ export function App() {
           <UpdateIcon />
           {updating && <span role="status">{updating}</span>}
         </button>
+        <button
+          className="icon toggle"
+          aria-pressed={showNotes}
+          aria-label="Notes"
+          title={showNotes ? "Hide your notes" : "Show your notes"}
+          onClick={() => setShowNotes(!showNotes)}
+        >
+          <NotesIcon />
+        </button>
       </header>
 
       <div className="body">
-        <Panel hidden={!panel}>
+        <Panel name="panel" start={360} hidden={!panel}>
           <div className="where">
-            {workspace === "library" ? (
-              <input
-                key="library"
-                ref={searchBox}
-                type="search"
-                autoFocus
-                spellCheck={false}
-                placeholder={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
-                aria-label={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            ) : (
-              <input
-                key="notes"
-                ref={searchBox}
-                type="search"
-                spellCheck={false}
-                placeholder="Search your notes"
-                aria-label="Search your notes"
-                value={noteQuery}
-                onChange={(e) => setNoteQuery(e.target.value)}
-              />
-            )}
+            <input
+              ref={searchBox}
+              type="search"
+              autoFocus
+              spellCheck={false}
+              placeholder={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
+              aria-label={folder ? `Search in ${nameOf(folder)}` : "Search every page"}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
           </div>
-          <div className="list" hidden={workspace !== "library"}>
+          <div className="list">
             <Folders
               folders={folders}
               current={folder}
@@ -668,116 +632,61 @@ export function App() {
               />
             )}
           </div>
-          <div className="list" hidden={workspace !== "notes"}>
-            <NoteList
-              notes={notes}
-              query={noteQuery}
-              open={writing}
-              onOpen={(n) => openNote(n)}
-              onNew={() => void newNote().catch(fail)}
-              onMenu={(n) =>
-                void popup([
-                  { text: "Delete note", action: () => void deleteNote(n).catch(fail) },
-                ]).catch(fail)
-              }
-            />
-          </div>
-          <div className="workspaces" role="group" aria-label="Workspaces">
-            {WORKSPACES.map(({ name, title, Icon }, i) => (
-              <button
-                key={name}
-                className="icon plain"
-                aria-pressed={workspace === name}
-                title={`${title} (${MOD}${i + 1})`}
-                onClick={() => setWorkspace(name)}
-              >
-                <Icon />
-                {title}
-              </button>
-            ))}
-          </div>
         </Panel>
-        <div className="stack" ref={stack} style={{ "--note": `${share * 100}%` } as CSSProperties}>
-          {/* Both stay laid out, so that papers keep their place while the other one is used. */}
-          <main className="workspace" inert={workspace !== "library"}>
-            {blank ? (
-              <div className="welcome">
-                <h1>Add your papers</h1>
-                <p>Import PDFs or drag them in. Your originals stay where they are.</p>
-                <button onClick={() => void importMenu()} disabled={!!progress}>
-                  Import
-                </button>
-              </div>
-            ) : (
-              sides.map((at) => {
-                const open = readings[at];
-                const active = at === side;
-                const close = split ? () => closeSide(at) : undefined;
-                return open ? (
-                  <Reader
-                    key={`${at} ${open.doc.id}`}
-                    doc={open.doc}
-                    page={open.page}
-                    query={open.query}
-                    tool={tool}
-                    color={color}
-                    onPage={(page) => show(at, { ...open, page })}
-                    active={active && workspace === "library"}
-                    onActive={() => setSide(at)}
-                    onClose={close}
-                    onMenu={menuOn(open)}
-                    onError={fail}
-                  />
-                ) : (
-                  <section
-                    key={`${at} empty`}
-                    className={split && active ? "reader nothing active" : "reader nothing"}
-                    onPointerDown={() => setSide(at)}
-                  >
-                    {split
-                      ? active
-                        ? "Search or choose a paper on the left to open it on this side."
-                        : "Click here to open a paper on this side."
-                      : "Choose a paper to read it here."}
-                  </section>
-                );
-              })
-            )}
-          </main>
-          <main className="workspace" inert={workspace !== "notes"}>
-            {/* Papers and notes can have the same number, so their keys say which they are. */}
-            {note && source && (
-              <Reader
-                key={`paper ${source.doc.id}`}
-                doc={source.doc}
-                page={source.page}
-                query={source.query}
-                visit={source.visit}
-                tool={tool}
-                color={color}
-                onPage={(page) => setSource({ ...source, page })}
-                active={workspace === "notes"}
-                onActive={() => {}}
-                onClose={() => setSource(undefined)}
-                onMenu={menuOn(source)}
-                onError={fail}
-              />
-            )}
-            {note && source && (
-              <Edge
-                label="Resize the note"
-                onDrag={(x) => {
-                  const { right, width } = stack.current!.getBoundingClientRect();
-                  setShare(Math.max(NOTE.min, Math.min(NOTE.max, (right - x) / width)));
-                }}
-                onReset={() => setShare(NOTE.start)}
-              />
-            )}
+        <main>
+          {blank ? (
+            <div className="welcome">
+              <h1>Add your papers</h1>
+              <p>Import PDFs or drag them in. Your originals stay where they are.</p>
+              <button onClick={() => void importMenu()} disabled={!!progress}>
+                Import
+              </button>
+            </div>
+          ) : (
+            sides.map((at) => {
+              const open = readings[at];
+              const active = at === side;
+              const close = split ? () => closeSide(at) : undefined;
+              return open ? (
+                <Reader
+                  key={`${at} ${open.doc.id}`}
+                  doc={open.doc}
+                  page={open.page}
+                  query={open.query}
+                  visit={open.visit}
+                  tool={tool}
+                  color={color}
+                  onPage={(page) => show(at, { ...open, page })}
+                  active={active}
+                  onActive={() => setSide(at)}
+                  onClose={close}
+                  onMenu={menuOn(open)}
+                  onError={fail}
+                />
+              ) : (
+                <section
+                  key={`${at} empty`}
+                  className={split && active ? "reader nothing active" : "reader nothing"}
+                  onPointerDown={() => setSide(at)}
+                >
+                  {split
+                    ? active
+                      ? "Search or choose a paper on the left to open it on this side."
+                      : "Click here to open a paper on this side."
+                    : "Choose a paper to read it here."}
+                </section>
+              );
+            })
+          )}
+        </main>
+        {showNotes && (
+          <Panel name="notes" start={340} right>
             {note ? (
               <NoteEditor
-                key={`note ${note.id}`}
+                key={note.id}
                 note={note}
                 onSaved={noteSaved}
+                onBack={() => setWriting(undefined)}
                 onShow={showPaper}
                 onRemovePaper={(p) => void removePaper(note, p).catch(fail)}
                 onRemoveClip={(c) => void removeClip(note, c).catch(fail)}
@@ -786,12 +695,18 @@ export function App() {
                 onError={fail}
               />
             ) : (
-              <section className="reader nothing">
-                Choose a note, or right-click a paper in your library and choose Open in notes.
-              </section>
+              <NoteList
+                notes={notes}
+                onOpen={openNote}
+                onNew={(folder) => void newNote(folder).catch(fail)}
+                onMove={(n, folder) => void moveNote(n, folder).catch(fail)}
+                onRename={(from, to) => void renameNoteFolder(from, to).catch(fail)}
+                onDelete={(n) => void deleteNote(n).catch(fail)}
+                onError={fail}
+              />
             )}
-          </main>
-        </div>
+          </Panel>
+        )}
       </div>
       {settings && (
         <Settings
@@ -811,11 +726,11 @@ export function App() {
         <Palette
           tool={tool}
           color={color}
-          doc={beside?.doc.id}
+          doc={reading?.doc.id}
           onTool={setTool}
           onColor={setColor}
-          onUndo={() => beside && void undo(beside.doc.id).catch(fail)}
-          onRedo={() => beside && void redo(beside.doc.id).catch(fail)}
+          onUndo={() => reading && void undo(reading.doc.id).catch(fail)}
+          onRedo={() => reading && void redo(reading.doc.id).catch(fail)}
           onClose={() => setMarking(false)}
         />
       )}
@@ -831,24 +746,38 @@ export function App() {
   );
 }
 
-/** The left side. Drag its edge to resize it; the width is remembered. */
-function Panel({ hidden, children }: { hidden: boolean; children: React.ReactNode }) {
-  const [width, setWidth] = useState(() => Number(localStorage.getItem("panel")) || PANEL.start);
-  useEffect(() => localStorage.setItem("panel", String(width)), [width]);
-  const clamp = (w: number) =>
-    Math.round(Math.min(PANEL.max, window.innerWidth * 0.6, Math.max(PANEL.min, w)));
+interface PanelProps {
+  /** What its width is remembered by. */
+  name: string;
+  start: number;
+  right?: boolean;
+  hidden?: boolean;
+  children: React.ReactNode;
+}
+
+/** One of the sides of the window. Drag its edge to resize it; the width is remembered. */
+function Panel({ name, start, right = false, hidden = false, children }: PanelProps) {
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(name)) || start);
+  useEffect(() => localStorage.setItem(name, String(width)), [name, width]);
+  const resize = (x: number) => {
+    const wanted = right ? window.innerWidth - x : x;
+    const most = Math.min(PANEL_MAX, window.innerWidth * 0.6);
+    setWidth(Math.round(Math.min(most, Math.max(PANEL_MIN, wanted))));
+  };
+  const edge = !hidden && (
+    <Edge
+      label={right ? "Resize your notes" : "Resize the list"}
+      onDrag={resize}
+      onReset={() => setWidth(start)}
+    />
+  );
   return (
     <>
+      {right && edge}
       <aside className="panel" style={{ width }} hidden={hidden}>
         {children}
       </aside>
-      {!hidden && (
-        <Edge
-          label="Resize the list"
-          onDrag={(x) => setWidth(clamp(x))}
-          onReset={() => setWidth(PANEL.start)}
-        />
-      )}
+      {!right && edge}
     </>
   );
 }

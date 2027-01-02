@@ -693,45 +693,17 @@ header .toggle[aria-pressed="true"] {
 .list[hidden] {
   display: none;
 }
-.workspaces {
+main {
+  flex: 1;
   display: flex;
-  justify-content: center;
-  gap: 4px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.workspaces button {
-  flex: 1;
-  color: var(--dim);
-}
-.workspaces [aria-pressed="true"] {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.stack {
-  position: relative;
-  flex: 1;
   min-width: 0;
-}
-.workspace {
-  position: absolute;
-  inset: 0;
-  display: flex;
-}
-.workspace[inert] {
-  visibility: hidden;
 }
 .note {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-.edge + .note {
-  flex: 0 0 var(--note);
 }
 .note .title {
   padding: 2px 6px;
@@ -959,11 +931,20 @@ header .toggle[aria-pressed="true"] {
 .sheets.tool-text {
   cursor: text;
 }
-.reader.active:has(+ .note)::before {
-  display: none;
-}
 .nothing,
 .welcome {
   user-select: none;
   -webkit-user-select: none;
+}
+.crumbs .heading {
+  padding: 2px 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+.note-folder {
+  display: flex;
+  align-items: center;
+}
+.note-folder + .papers {
+  margin-left: 16px;
 }

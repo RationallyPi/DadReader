@@ -125,6 +125,8 @@ export interface Note {
   /** Empty until it is given one. */
   title: string;
   body: string;
+  /** Empty if it is in none. */
+  folder: string;
   changed_at: number;
   papers: NotePaper[];
   clips: Clip[];
@@ -134,6 +136,9 @@ export const createNote = () => invoke<number>("create_note");
 export const saveNote = (id: number, title: string, body: string) =>
   invoke<void>("save_note", { id, title, body });
 export const deleteNote = (id: number) => invoke<void>("delete_note", { id });
+export const moveNote = (id: number, folder: string) => invoke<void>("move_note", { id, folder });
+export const renameNoteFolder = (from: string, to: string) =>
+  invoke<void>("rename_note_folder", { from, to });
 export const addPapers = (note: number, docs: number[]) =>
   invoke<void>("add_papers", { note, docs });
 export const removePaper = (note: number, paper: string) =>

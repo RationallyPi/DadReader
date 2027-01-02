@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -91,16 +91,16 @@ jobs:
           swift .github/scripts/right_drag.swift 600 600 600 400 || echo "::warning::could not drag"
           sleep 1; screencapture -x right-drag.png
           # Open the marking tools and mark words, draw a line, and take one step back.
-          cliclick c:886,78 w:1000 dd:440,420 w:200 dm:560,420 w:200 du:700,420 || true
+          cliclick c:834,78 w:1000 dd:440,420 w:200 dm:560,420 w:200 du:700,420 || true
           osascript -e 'tell application "System Events" to keystroke "z" using command down' || true
           sleep 1
           cliclick dd:440,500 w:200 dm:560,500 w:200 du:700,500 || true
           sleep 1; screencapture -x marked.png
-          cliclick c:886,78 || true
-          # Two papers side by side, then back to one.
-          cliclick c:834,78 w:1000 c:150,330 || true
-          sleep 4; screencapture -x split.png
           cliclick c:834,78 || true
+          # Two papers side by side, then back to one.
+          cliclick c:782,78 w:1000 c:150,330 || true
+          sleep 4; screencapture -x split.png
+          cliclick c:782,78 || true
           # A PDF put in the watched folder is imported by itself.
           target/release/examples/make_papers late 1 9
           cp late/paper-00000.pdf "inbox/Journal on Climate Change.pdf"
@@ -108,17 +108,18 @@ jobs:
           screencapture -x watched.png
           cat app.log
           kill -0 $pid
-          # Right-click a result, choose Open in notes, write something and go back.
+          # Right-click a result, choose Open in notes, and write something.
           cliclick rc:150,330 w:1200 c:200,361 || true
           sleep 3
           osascript -e 'tell application "System Events" to keystroke "my own words"' || true
           sleep 2; screencapture -x notes.png
-          # Select words in the paper next to the note, and choose Add to this note.
+          # Select words in the paper next to the note, and choose Add to note.
           cliclick dd:400,330 w:200 dm:450,330 w:200 du:520,330 w:400 rc:450,330 w:1200 || true
           screencapture -x note-menu.png
           cliclick c:500,384 || true
           sleep 2; screencapture -x clip.png
-          osascript -e 'tell application "System Events" to keystroke "1" using command down' || true
+          # Hide the notes again.
+          cliclick c:990,78 || true
           sleep 1
           # Right-click a result and choose Open in Finder.
           cliclick rc:150,330 w:1200 || true
@@ -161,9 +162,9 @@ jobs:
           DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
           sleep 8
           # Another program may be in front: then the first click only brings the window forward.
-          cliclick c:600,78 w:800 c:938,78; sleep 2; screencapture -x settings.png
+          cliclick c:600,78 w:800 c:886,78; sleep 2; screencapture -x settings.png
           osascript -e 'tell application "System Events" to key code 53' || true
-          sleep 1; cliclick c:990,78; sleep 3; screencapture -x updating.png
+          sleep 1; cliclick c:938,78; sleep 3; screencapture -x updating.png
           sleep 15; screencapture -x updated.png
           cat update.log server.log
           echo "installed: $(installed)"

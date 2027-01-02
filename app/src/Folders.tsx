@@ -1,3 +1,4 @@
+import { FolderIcon } from "./Icons";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import * as engine from "./engine";
@@ -223,19 +224,8 @@ function BinIcon() {
   );
 }
 
-function FolderIcon() {
-  return (
-    <svg width="17" height="14" viewBox="0 0 17 14" aria-hidden="true">
-      <path
-        d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.2c.4 0 .8.2 1.1.5L8 3h6.5A1.5 1.5 0 0 1 16 4.500v7A1.500 1.500 0 0 1 14.500 13h-12A1.500 1.500 0 0 1 1 11.500z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
 /** Enter or clicking away keeps the name; Escape drops it. */
-function NameBox({ start, onDone }: { start: string; onDone: (name: string) => void }) {
+export function NameBox({ start, onDone }: { start: string; onDone: (name: string) => void }) {
   const [name, setName] = useState(start);
   return (
     <input

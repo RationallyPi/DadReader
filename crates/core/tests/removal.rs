@@ -318,7 +318,13 @@ fn a_note_collects_passages_from_many_papers() {
     desk.import();
     assert_eq!(note().clips[0].doc, Some(desk.id("a")));
 
+    library.move_note(id, " Animals ").unwrap();
+    assert_eq!(note().folder, "Animals");
+    library.rename_note_folder("Animals", "Yaks").unwrap();
+    assert_eq!(note().folder, "Yaks");
+
     library.delete_note(id).unwrap();
+    assert!(library.move_note(id, "Yaks").is_err());
     assert!(library.notes().unwrap().is_empty());
     assert!(library.save_note(id, "x", "").is_err());
     assert!(library.add_clip(id, b, (1, 1), "x").is_err());

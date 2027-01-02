@@ -17,6 +17,9 @@ export async function popup(items: Items) {
   await last.popup();
 }
 
+/** Without a note, a new one is meant. */
+type AddTo = (note?: Note) => void;
+
 /** A choice between a new note and the ones there are, last used first. */
 const intoNote = (text: string, notes: Note[], onPick: (note?: Note) => void) => ({
   text,
@@ -30,6 +33,17 @@ const intoNote = (text: string, notes: Note[], onPick: (note?: Note) => void) =>
   ],
 });
 
+/** With a note on screen, adding goes to that one unless another is asked for. */
+function addItems(what: string, notes: Note[], current: Note | undefined, onAdd: AddTo): Items {
+  const add = what ? `Add ${what} to` : "Add to";
+  if (!current) return [intoNote(`${add} note`, notes, onAdd)];
+  const rest = notes.filter((n) => n.id !== current.id);
+  return [
+    { text: `${add} note`, action: () => onAdd(current) },
+    intoNote(`${add} another note`, rest, onAdd),
+  ];
+}
+
 /** Opens the note a paper is in. Asks which one if there are more, and makes one if none. */
 function openInNotes(doc: number, notes: Note[], onOpen: (note?: Note) => void) {
   const having = notes.filter((n) => n.papers.some((p) => p.doc === doc));
@@ -42,16 +56,17 @@ interface DocMenu {
   docs: { id: number; folder: string }[];
   folders: Folder[];
   notes: Note[];
-  /** Without a note, a new one is meant. */
-  onNote: (note?: Note) => void;
-  onAdd: (note?: Note) => void;
+  /** The note on screen. */
+  current?: Note;
+  onNote: AddTo;
+  onAdd: AddTo;
   onMoved: () => void;
   onRemove: () => void;
   onError: (message: string) => void;
 }
 
 export function docMenu(menu: DocMenu) {
-  const { docs, folders, notes, onNote, onAdd, onMoved, onRemove, onError } = menu;
+  const { docs, folders, notes, current, onNote, onAdd, onMoved, onRemove, onError } = menu;
   const fail = (e: unknown) => onError(String(e));
   const moveTo = (path: string) =>
     engine
@@ -71,8 +86,7 @@ export function docMenu(menu: DocMenu) {
     items.push({ text: REVEAL, action: () => void engine.reveal(only.id).catch(fail) });
     items.push(openInNotes(only.id, notes, onNote));
   }
-  const what = docs.length > 1 ? `Add ${docs.length} papers to note` : "Add to note";
-  items.push(intoNote(what, notes, onAdd));
+  items.push(...addItems(docs.length > 1 ? `${docs.length} papers` : "", notes, current, onAdd));
   items.push({
     text: docs.length > 1 ? `Move ${docs.length} papers to` : "Move to",
     items: [
@@ -85,6 +99,35 @@ export function docMenu(menu: DocMenu) {
     action: onRemove,
   });
   popup(items).catch(fail);
+}
+
+interface NoteMenu {
+  note: Note;
+  folders: string[];
+  onMove: (folder: string) => void;
+  onNewFolder: () => void;
+  onDelete: () => void;
+}
+
+/** For a right click on a note in the list. */
+export function noteMenu({ note, folders, onMove, onNewFolder, onDelete }: NoteMenu) {
+  const target = (folder: string, text: string) => ({
+    text,
+    enabled: folder !== note.folder,
+    action: () => onMove(folder),
+  });
+  return popup([
+    {
+      text: "Move to",
+      items: [
+        ...folders.map((f) => target(f, plain(f))),
+        target("", "No folder"),
+        { item: "Separator" },
+        { text: "New folder…", action: onNewFolder },
+      ],
+    },
+    { text: "Delete note", action: onDelete },
+  ]);
 }
 
 /** For a right click on a passage in a note. */
@@ -121,10 +164,7 @@ export function pageMenu(menu: PageMenu) {
   const items: Items = [];
   if (onCopy) items.push({ text: "Copy", action: onCopy });
   if (onHighlight) items.push({ text: "Highlight", action: onHighlight });
-  if (current) items.push({ text: "Add to this note", action: () => onAdd(current) });
-  const rest = notes.filter((n) => n !== current);
-  const where = current ? "Add to another note" : onCopy ? "Add to note" : "Add paper to note";
-  items.push(intoNote(where, rest, onAdd), { item: "Separator" });
+  items.push(...addItems(onCopy ? "" : "paper", notes, current, onAdd), { item: "Separator" });
   items.push(openInNotes(doc, notes, onNote));
   items.push({ text: REVEAL, action: () => void engine.reveal(doc).catch(fail) });
   popup(items).catch(fail);

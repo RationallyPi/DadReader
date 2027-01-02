@@ -17,11 +17,12 @@ Everything stays on your computer.
 - **Marking tools** (the pencil at the top right): highlight, underline, strike out, draw and write on the page, with
   undo and an eraser. Drag the top of the toolbar to move it. Marks are kept in the library; the PDF itself never
   changes, so other programs don't show them.
-- **Notes:** switch between Library and Notes at the bottom of the left side. A note can collect passages from any
-  number of papers: select text, right-click, and choose **Add to note**. Every paper in a note has
-  its own colour: the line beside a passage shows which paper it is from. Click a paper at the top of the note to open
-  it, or right-click a passage and choose **Open in source** to go to the place it was copied from. Right-click a paper and choose **Open in notes** to write next to it, and
-  drag the line between them to resize. Notes save by themselves and are kept with the library.
+- **Notes:** the button at the far right of the top bar shows or hides your notes beside the paper. Select text,
+  right-click and choose **Add to note**: it goes into the note that is open, or into a new one. A note can collect
+  passages from any number of papers, and every paper in it has its own colour. Click a paper at the top of the note
+  to open it, or right-click a passage and choose **Open in source** to go to the place it was copied from. Right-click
+  a note in the list to put it in a folder. Drag the line beside the notes to resize them. Notes save by themselves and
+  are kept with the library.
 - **Order of results:** pages with your words in a heading come first, then bold text. Papers that only mention
   them in their references come last.
 - **Find in this paper:** the box above an open paper (Ctrl or Cmd+F) searches only that paper. Ctrl or

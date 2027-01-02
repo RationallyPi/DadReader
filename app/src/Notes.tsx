@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type TextareaHTMLAttributes } from "react";
 import * as engine from "./engine";
 import type { Clip, Note, NotePaper } from "./engine";
-import { clipMenu } from "./menu";
+import { NameBox } from "./Folders";
+import { FolderIcon } from "./Icons";
+import { clipMenu, noteMenu, popup } from "./menu";
 
 const SAVE_AFTER_MS = 300;
 /** More papers than this start folded away. */
@@ -92,65 +94,155 @@ function Grow({ value, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
 
 interface ListProps {
   notes: Note[];
-  query: string;
-  open?: number;
   onOpen: (note: Note) => void;
-  onNew: () => void;
-  onMenu: (note: Note) => void;
+  onNew: (folder: string) => void;
+  onMove: (note: Note, folder: string) => void;
+  onRename: (from: string, to: string) => void;
+  onDelete: (note: Note) => void;
+  onError: (message: string) => void;
 }
 
-/** The notes that have every word of the search. */
-export function NoteList({ notes, query, open, onOpen, onNew, onMenu }: ListProps) {
+const FOLDED = "folded-notes";
+
+/** All notes by folder. Ones without a folder come last. */
+export function NoteList(props: ListProps) {
+  const { notes, onOpen, onNew, onMove, onRename, onDelete, onError } = props;
+  const [query, setQuery] = useState("");
+  const [folded, setFolded] = useState<string[]>(() =>
+    JSON.parse(localStorage.getItem(FOLDED) ?? "[]"),
+  );
+  useEffect(() => localStorage.setItem(FOLDED, JSON.stringify(folded)), [folded]);
+  /** A folder that is being named: a new one for a note, or one that exists. */
+  const [naming, setNaming] = useState<Note | string>();
+
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = notes.filter((n) => {
     const all = [
       titleOf(n),
       n.body,
+      n.folder,
       ...n.papers.map((p) => p.name),
       ...n.clips.flatMap((c) => [c.passage, c.comment]),
     ];
     const text = all.join("\n").toLowerCase();
     return words.every((w) => text.includes(w));
   });
+  const names = (some: Note[]) =>
+    [...new Set(some.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const folders = names(notes);
+  const fail = (e: unknown) => onError(String(e));
+  const named = (name: string) => {
+    setNaming(undefined);
+    if (!name.trim() || naming === undefined) return;
+    if (typeof naming === "string") onRename(naming, name);
+    else onMove(naming, name);
+  };
+
+  const list = (some: Note[]) => (
+    <ul className="papers">
+      {some.map((n) => (
+        <li key={n.id}>
+          <button
+            onClick={() => onOpen(n)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              noteMenu({
+                note: n,
+                folders,
+                onMove: (folder) => onMove(n, folder),
+                onNewFolder: () => setNaming(n),
+                onDelete: () => onDelete(n),
+              }).catch(fail);
+            }}
+          >
+            <span>{titleOf(n)}</span>
+            {beginning(n) && <span className="meta one-line">{beginning(n)}</span>}
+            <span className="meta">
+              {day(n.changed_at)}
+              {n.papers.length > 0 && ` · ${count(n.papers.length, "paper")}`}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <>
-      <nav className="crumbs">
-        <button className="plain" aria-current>
-          Notes
-        </button>
-        <span className="gap" />
-        <button className="plain" title="New note" aria-label="New note" onClick={onNew}>
-          +
-        </button>
-      </nav>
-      {shown.length === 0 && (
-        <p className="summary">
-          {words.length > 0
-            ? "No notes have those words."
-            : "No notes yet. Press + for a new one, or right-click a paper and choose Open in notes."}
-        </p>
-      )}
-      <ul className="papers">
-        {shown.map((n) => (
-          <li key={n.id}>
-            <button
-              aria-current={open === n.id}
-              onClick={() => onOpen(n)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onMenu(n);
-              }}
-            >
-              <span>{titleOf(n)}</span>
-              {beginning(n) && <span className="meta one-line">{beginning(n)}</span>}
-              <span className="meta">
-                {day(n.changed_at)}
-                {n.papers.length > 0 && ` · ${count(n.papers.length, "paper")}`}
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div className="where">
+        <input
+          type="search"
+          spellCheck={false}
+          placeholder="Search your notes"
+          aria-label="Search your notes"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+      <div className="list">
+        <nav className="crumbs">
+          <span className="heading">Notes</span>
+          <span className="gap" />
+          <button
+            className="plain"
+            title="New note"
+            aria-label="New note"
+            onClick={() => onNew("")}
+          >
+            +
+          </button>
+        </nav>
+        {shown.length === 0 && (
+          <p className="summary">
+            {words.length > 0
+              ? "No notes have those words."
+              : "No notes yet. Press + for a new one, or select text in a paper, right-click and choose Add to note."}
+          </p>
+        )}
+        {typeof naming === "object" && <NameBox start="" onDone={named} />}
+        {names(shown).map((folder) => {
+          const inside = shown.filter((n) => n.folder === folder);
+          const open = words.length > 0 || !folded.includes(folder);
+          return (
+            <section key={folder}>
+              {naming === folder ? (
+                <NameBox start={folder} onDone={named} />
+              ) : (
+                <div className="note-folder">
+                  <button
+                    className="folder"
+                    aria-expanded={open}
+                    onClick={() =>
+                      setFolded(open ? [...folded, folder] : folded.filter((f) => f !== folder))
+                    }
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      popup([{ text: "Rename folder", action: () => setNaming(folder) }]).catch(
+                        fail,
+                      );
+                    }}
+                  >
+                    <FolderIcon />
+                    <span className="name">{folder}</span>
+                    <span className="count">
+                      {inside.length} {open ? "⌄" : "›"}
+                    </span>
+                  </button>
+                  <button
+                    className="plain"
+                    title={`New note in ${folder}`}
+                    aria-label={`New note in ${folder}`}
+                    onClick={() => onNew(folder)}
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+              {open && list(inside)}
+            </section>
+          );
+        })}
+        {list(shown.filter((n) => !n.folder))}
+      </div>
     </>
   );
 }
@@ -158,7 +250,9 @@ export function NoteList({ notes, query, open, onOpen, onNew, onMenu }: ListProp
 interface EditorProps {
   note: Note;
   onSaved: (id: number, title: string, body: string) => void;
-  /** Shows a paper next to the note, at a passage if one is given. */
+  /** Back to the list. */
+  onBack: () => void;
+  /** Opens a paper, at a passage if one is given. */
   onShow: (paper: NotePaper, clip?: Clip) => void;
   onRemovePaper: (paper: NotePaper) => void;
   onRemoveClip: (clip: Clip) => void;
@@ -170,8 +264,8 @@ interface EditorProps {
 
 /** One note: its papers, your own words, and the passages collected in it. */
 export function NoteEditor(props: EditorProps) {
-  const { note, onSaved, onShow, onRemovePaper, onRemoveClip, onChanged, onDelete, onError } =
-    props;
+  const { note, onSaved, onBack, onShow, onRemovePaper, onRemoveClip } = props;
+  const { onChanged, onDelete, onError } = props;
   const [{ title, body }, write] = useDraft(
     { title: note.title, body: note.body },
     async (next) => {
@@ -204,6 +298,9 @@ export function NoteEditor(props: EditorProps) {
   return (
     <section className="note" aria-label="Note">
       <div className="toolbar">
+        <button className="plain" title="All notes" aria-label="All notes" onClick={onBack}>
+          ‹
+        </button>
         <input
           type="text"
           className="title"

@@ -316,6 +316,32 @@ async fn delete_note(app: AppHandle, shared: State<'_, Shared>, id: i64) -> Resu
 }
 
 #[tauri::command]
+async fn move_note(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    id: i64,
+    folder: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.move_note(id, &folder).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rename_note_folder(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.rename_note_folder(&from, &to).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn add_papers(
     app: AppHandle,
     shared: State<'_, Shared>,
@@ -622,6 +648,8 @@ fn main() {
             create_note,
             save_note,
             delete_note,
+            move_note,
+            rename_note_folder,
             add_papers,
             remove_paper,
             save_comment,

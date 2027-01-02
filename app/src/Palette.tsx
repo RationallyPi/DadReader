@@ -37,7 +37,9 @@ interface Props {
 
 function start(): { x: number; y: number } {
   const [x, y] = (localStorage.getItem("palette") ?? "").split(",").map(Number);
-  return x && y ? { x, y } : { x: window.innerWidth - 80, y: 110 };
+  return x && y
+    ? { x, y }
+    : { x: document.querySelector("main")!.getBoundingClientRect().right - 80, y: 110 };
 }
 
 /** The marking tools. Floats over the window; drag its top to move it. */

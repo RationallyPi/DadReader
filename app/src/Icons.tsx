@@ -37,11 +37,6 @@ export const SettingsIcon = () => (
 export const UpdateIcon = () => (
   <Icon d="M9 1.500V10M5.500 6.700 9 10.200l3.500-3.500M2.500 11v3h13v-3" />
 );
-export const LibraryIcon = () => (
-  <Icon
-    d={`${box(2, 1.5, 4, 13, 0.8)}${box(6, 1.5, 4, 13, 0.8)}M11.700 3.300l2.800-.7 2.300 11-2.800.7z`}
-  />
-);
 export const NotesIcon = () => (
   <Icon d="M14.500 7v6a1.500 1.500 0 0 1-1.500 1.500H4A1.500 1.500 0 0 1 2.500 13V4A1.500 1.500 0 0 1 4 2.500h5M7 10l.5-2.200 6.300-6.300 1.700 1.700-6.300 6.300z" />
 );
@@ -67,3 +62,13 @@ export const UndoIcon = () => <Icon d="M6.500 2.500 3 6l3.500 3.500M3 6h7.500a4 
 export const RedoIcon = () => (
   <Icon d="M11.500 2.500 15 6l-3.500 3.500M15 6H7.500a4 4 0 0 0 0 8H11" />
 );
+export function FolderIcon() {
+  return (
+    <svg width="17" height="14" viewBox="0 0 17 14" aria-hidden="true">
+      <path
+        d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3.2c.4 0 .8.2 1.1.5L8 3h6.5A1.5 1.5 0 0 1 16 4.500v7A1.500 1.500 0 0 1 14.500 13h-12A1.500 1.500 0 0 1 1 11.500z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
