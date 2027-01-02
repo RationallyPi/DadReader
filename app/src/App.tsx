@@ -745,9 +745,10 @@ export function App() {
             )}
           </main>
           <main className="workspace" inert={workspace !== "notes"}>
+            {/* Papers and notes can have the same number, so their keys say which they are. */}
             {note && source && (
               <Reader
-                key={source.doc.id}
+                key={`paper ${source.doc.id}`}
                 doc={source.doc}
                 page={source.page}
                 query={source.query}
@@ -774,7 +775,7 @@ export function App() {
             )}
             {note ? (
               <NoteEditor
-                key={note.id}
+                key={`note ${note.id}`}
                 note={note}
                 onSaved={noteSaved}
                 onShow={showPaper}
