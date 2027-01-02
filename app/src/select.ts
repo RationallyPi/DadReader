@@ -16,6 +16,8 @@ interface Line {
   box: Box;
   /** Lines of one paragraph share a number. */
   block: number;
+  /** Left and right of the whole paragraph. */
+  sides: [number, number];
 }
 interface Letters {
   chars: string[];
@@ -54,9 +56,18 @@ function arrange({ text, areas }: engine.PageText): Letters {
     if (c !== "\n") return;
     if (i === from) block++;
     const box = boxes.slice(from, i).filter((b) => b[2] > b[0]);
-    if (box.length > 0) lines.push({ from, to: i, box: box.reduce(join), block });
+    if (box.length > 0) {
+      const line = box.reduce(join);
+      lines.push({ from, to: i, box: line, block, sides: [line[0], line[2]] });
+    }
     from = i + 1;
   });
+  const blocks = new Map<number, [number, number]>();
+  for (const { block, sides } of lines) {
+    const [left, right] = blocks.get(block) ?? sides;
+    blocks.set(block, [Math.min(left, sides[0]), Math.max(right, sides[1])]);
+  }
+  for (const line of lines) line.sides = blocks.get(line.block)!;
   return { chars, boxes, lines };
 }
 
@@ -68,8 +79,11 @@ function closest({ lines }: Letters, x: number, y: number, width: number, height
     const across = Math.max(left - x, 0, x - right) * width;
     const down = Math.max(top - y, 0, y - bottom) * height;
     const away = Math.hypot(across, down);
+    // Beside a short line, but within its paragraph, still means that line.
+    const [start, end] = line.sides;
+    const beside = Math.max(start - x, 0, x - end) * width;
     // The boxes of neighbouring lines can overlap: then the middle decides.
-    const rank = Math.hypot(across, down * 2) + Math.abs((top + bottom) / 2 - y);
+    const rank = Math.hypot(beside, down * 2) + Math.abs((top + bottom) / 2 - y);
     if (!best || rank < best.rank) best = { line, away, rank };
   }
   return best;
