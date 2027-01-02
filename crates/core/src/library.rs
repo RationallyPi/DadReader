@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use crate::highlight::{self, PageHits};
 use crate::import::{self, ImportOptions, ImportReport, Progress};
 use crate::index::{self, DocHit, PageIndex};
+use crate::pdf::Letters;
 use crate::store::Store;
 use crate::text::{self, Snippet};
 use crate::worker::{PdfReader, WorkerCommand};
@@ -184,6 +185,18 @@ impl Library {
     pub fn page_image(&self, doc: i64, page: i64, width: u32) -> Result<Vec<u8>> {
         let path = self.stored_pdf(doc)?;
         self.viewer().image(&path, page, width).map_err(Error::Pdf)
+    }
+
+    /// The characters of a page and where they are printed, to select text with.
+    pub fn letters(&self, doc: i64, page: i64) -> Result<Letters> {
+        let path = self.stored_pdf(doc)?;
+        self.viewer().letters(&path, page).map_err(Error::Pdf)
+    }
+
+    /// A passage selected on a page, ready to be pasted somewhere else.
+    pub fn readable(&self, doc: i64, page: i64, passage: &str) -> Result<String> {
+        let page = self.store().page_text(doc, page)?.unwrap_or_default();
+        Ok(text::readable(passage, &page))
     }
 
     /// Where on the page to highlight this search.

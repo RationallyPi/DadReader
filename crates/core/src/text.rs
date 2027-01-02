@@ -143,6 +143,17 @@ pub fn clean_pages(raw: Vec<String>) -> Vec<String> {
     pages.iter().map(|p| rejoin(p, &vocabulary)).collect()
 }
 
+/// A passage copied from a page: words split across lines are whole again, and only
+/// paragraphs start a new line. `page` is the cleaned page it is from.
+pub fn readable(passage: &str, page: &str) -> String {
+    clean_pages(vec![passage.into(), page.into()])[0]
+        .split("\n\n")
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// A document's pages as stored and searched.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -700,6 +711,16 @@ mod tests {
         assert!(shown("yak").contains("goat 2.1 Yak herding yak"));
         // The heading lacks a part that other places have.
         assert!(!shown("yak goat").contains("herding"));
+    }
+
+    #[test]
+    fn copied_passages_read_as_paragraphs() {
+        let page = "climate-smart plots were interpreted";
+        let passage = "farms were inter-\npreted as climate-\nsmart\n\nNext  one\n";
+        assert_eq!(
+            readable(passage, page),
+            "farms were interpreted as climate-smart\n\nNext one"
+        );
     }
 
     #[test]

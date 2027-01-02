@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use dadreader_core::{
-    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, Missing, PageHits, Progress,
-    Query, Removed, SearchResults, Snippet, Stats, WorkerCommand,
+    Details, DocInfo, Folder, ImportOptions, ImportReport, Library, Missing, Note, PageHits,
+    Progress, Query, Removed, SearchResults, Snippet, Stats, WorkerCommand,
 };
 use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 const PDF_WORKER: &str = "--pdf-worker";
 /// Overrides where the library lives, for development and tests.
@@ -203,6 +204,116 @@ async fn page_hits(
         l.page_hits(doc, page, &query).map_err(text)
     })
     .await
+}
+
+/// A page's characters and their places, to select text with.
+#[derive(serde::Serialize)]
+struct PageText {
+    text: String,
+    /// Left, top, right and bottom of each character, in 1/10000 of the page.
+    areas: Vec<[i32; 4]>,
+}
+
+#[tauri::command]
+async fn page_text(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    page: i64,
+) -> Result<PageText, String> {
+    with_library(app, &shared, move |l| {
+        let letters = l.letters(doc, page).map_err(text)?;
+        Ok(PageText {
+            text: letters.text,
+            areas: letters
+                .areas
+                .iter()
+                .map(|a| a.map(|n| (n * 10_000.0).round() as i32))
+                .collect(),
+        })
+    })
+    .await
+}
+
+/// Part of a page that was selected.
+#[derive(serde::Deserialize)]
+struct Passage {
+    page: i64,
+    text: String,
+}
+
+fn readable(library: &Library, doc: i64, passages: &[Passage]) -> Result<String, String> {
+    let parts = passages
+        .iter()
+        .map(|p| library.readable(doc, p.page, &p.text))
+        .collect::<dadreader_core::Result<Vec<_>>>()
+        .map_err(text)?;
+    Ok(parts.join("\n\n"))
+}
+
+#[tauri::command]
+async fn copy_passages(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    passages: Vec<Passage>,
+) -> Result<(), String> {
+    let clipboard = app.clone();
+    with_library(app, &shared, move |l| {
+        let copied = readable(l, doc, &passages)?;
+        clipboard.clipboard().write_text(copied).map_err(text)
+    })
+    .await
+}
+
+/// Adds what was selected to the note about the document.
+#[tauri::command]
+async fn quote(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    doc: i64,
+    passages: Vec<Passage>,
+) -> Result<Note, String> {
+    with_library(app, &shared, move |l| {
+        let quoted = readable(l, doc, &passages)?;
+        let page = passages.first().map_or(1, |p| p.page);
+        l.quote(doc, page, &quoted).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn notes(app: AppHandle, shared: State<'_, Shared>) -> Result<Vec<Note>, String> {
+    with_library(app, &shared, |l| l.notes().map_err(text)).await
+}
+
+#[tauri::command]
+async fn create_note(app: AppHandle, shared: State<'_, Shared>) -> Result<Note, String> {
+    with_library(app, &shared, |l| l.create_note().map_err(text)).await
+}
+
+#[tauri::command]
+async fn note_for(app: AppHandle, shared: State<'_, Shared>, doc: i64) -> Result<Note, String> {
+    with_library(app, &shared, move |l| l.note_for(doc).map_err(text)).await
+}
+
+#[tauri::command]
+async fn save_note(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    id: i64,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    with_library(app, &shared, move |l| {
+        l.save_note(id, &title, &body).map_err(text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_note(app: AppHandle, shared: State<'_, Shared>, id: i64) -> Result<(), String> {
+    with_library(app, &shared, move |l| l.delete_note(id).map_err(text)).await
 }
 
 /// Pages of one document that match what is typed into its own search box.
@@ -403,6 +514,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -427,6 +539,14 @@ fn main() {
             remove_folder,
             move_documents,
             find_in,
+            page_text,
+            copy_passages,
+            quote,
+            notes,
+            create_note,
+            note_for,
+            save_note,
+            delete_note,
             remove_documents,
             restore_documents,
             removed,
@@ -441,8 +561,15 @@ fn main() {
             watch::set_watch_folder,
             watch::open_watch_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("DadReader could not start");
+        .build(tauri::generate_context!())
+        .expect("DadReader could not start")
+        .run(|app, event| {
+            if matches!(event, RunEvent::Exit)
+                && let Some(Ok(library)) = app.state::<Shared>().0.library.get()
+            {
+                let _ = library.save_copy();
+            }
+        });
 }
 
 #[cfg(test)]

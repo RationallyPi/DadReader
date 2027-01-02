@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::text::Page;
 use crate::{Error, Result};
 
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 /// Added in format 2. Folders are listed here so that empty ones are remembered too.
 const FOLDERS: &str = "
 CREATE TABLE folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -34,6 +34,19 @@ CREATE TRIGGER docs_changed AFTER UPDATE OF name, folder, removed_at, styled ON 
 CREATE TRIGGER docs_deleted AFTER DELETE ON docs BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER folders_added AFTER INSERT ON folders BEGIN UPDATE changes SET n = n + 1; END;
 CREATE TRIGGER folders_deleted AFTER DELETE ON folders BEGIN UPDATE changes SET n = n + 1; END;
+";
+/// Added in format 4. A document has at most one note.
+const NOTES: &str = "
+CREATE TABLE notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc        INTEGER UNIQUE,
+    title      TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    changed_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TRIGGER notes_added AFTER INSERT ON notes BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER notes_changed AFTER UPDATE ON notes BEGIN UPDATE changes SET n = n + 1; END;
+CREATE TRIGGER notes_deleted AFTER DELETE ON notes BEGIN UPDATE changes SET n = n + 1; END;
 ";
 /// Page rows are keyed `document * PAGE_SPAN + page`, keeping a document's pages together.
 const PAGE_SPAN: i64 = 1_000_000;
@@ -125,7 +138,10 @@ impl Store {
             if found < 2 {
                 tx.execute_batch(FOLDERS)?;
             }
-            tx.execute_batch(REMOVAL_AND_STYLES)?;
+            if found < 3 {
+                tx.execute_batch(REMOVAL_AND_STYLES)?;
+            }
+            tx.execute_batch(NOTES)?;
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }
@@ -329,6 +345,7 @@ pub fn delete_docs(tx: &Transaction, ids: &[i64]) -> Result<()> {
         let span = [id * PAGE_SPAN, (id + 1) * PAGE_SPAN];
         tx.execute("DELETE FROM pages WHERE key > ?1 AND key < ?2", span)?;
         tx.execute("DELETE FROM emphasis WHERE key > ?1 AND key < ?2", span)?;
+        tx.execute("UPDATE notes SET doc = NULL WHERE doc = ?1", [id])?;
         tx.execute("DELETE FROM docs WHERE id = ?1", [id])?;
     }
     Ok(())

@@ -259,6 +259,48 @@ fn refresh_tells_deleted_files_from_moved_ones() {
 }
 
 #[test]
+fn notes_belong_to_documents_and_outlive_them() {
+    let desk = Desk::new();
+    desk.add("a.pdf", &["yak one"]);
+    desk.import();
+    let library = &desk.library;
+    let a = desk.id("a");
+    let note = library.note_for(a).unwrap();
+    assert_eq!((note.title.as_str(), note.doc), ("a", Some(a)));
+    assert_eq!(library.note_for(a).unwrap().id, note.id);
+    library.quote(a, 1, "yak one").unwrap();
+    library.save_note(note.id, "My a", "First\n").unwrap();
+    let quoted = library.quote(a, 3, "goats").unwrap();
+    assert_eq!(
+        (quoted.title.as_str(), quoted.body.as_str()),
+        ("My a", "First\n\n“goats” (p. 3)\n")
+    );
+    let before = library.changes().unwrap();
+    let own = library.create_note().unwrap();
+    assert!(library.changes().unwrap() > before);
+    assert_eq!(library.notes().unwrap().len(), 2);
+    library.delete_note(own.id).unwrap();
+    assert!(library.save_note(own.id, "x", "").is_err());
+
+    library.remove_documents(&[a]).unwrap();
+    assert_eq!(library.notes().unwrap()[0].doc, None);
+    library.restore_documents(&[a]).unwrap();
+    assert_eq!(library.notes().unwrap()[0].doc, Some(a));
+    library.remove_documents(&[a]).unwrap();
+    library.purge(0).unwrap();
+    let left = library.notes().unwrap();
+    assert_eq!((left.len(), left[0].doc), (1, None));
+    assert_eq!(left[0].body, quoted.body);
+
+    // Notes alone also keep another library from taking this one's place.
+    let other = Library::open(desk.at("other")).unwrap();
+    import(&other, &desk.at("papers"));
+    fs::create_dir(desk.at("cloud")).unwrap();
+    let home = other.set_home(&desk.at("cloud"), |_| {}).unwrap();
+    assert!(library.set_home(&home, |_| {}).is_err());
+}
+
+#[test]
 fn the_library_can_move_and_be_opened_elsewhere() {
     let desk = Desk::new();
     desk.add("a.pdf", &["yak one"]);

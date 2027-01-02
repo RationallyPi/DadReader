@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dadreader_core::{ImportReport, Library, Progress, Watcher};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -17,6 +17,9 @@ const SETTING: &str = "watch";
 const KEEP_REMOVED_DAYS: i64 = 30;
 /// A file is imported once it looks the same twice in a row, this far apart.
 const EVERY: Duration = Duration::from_secs(2);
+/// Writing notes changes the library all the time, and each copy has to be synced whole.
+/// The last changes are copied when the app quits.
+const BETWEEN_COPIES: Duration = Duration::from_secs(300);
 
 #[derive(serde::Serialize)]
 pub struct Watched {
@@ -85,14 +88,19 @@ fn tidy(app: &AppHandle, shared: &Shared, library: &Library) {
 struct Copies {
     saved: Option<i64>,
     before: Option<i64>,
+    last: Option<Instant>,
 }
 
 impl Copies {
     /// Waits until nothing has changed since the last call.
     fn keep_up(&mut self, shared: &Shared, library: &Library) {
         let now = library.changes().ok();
-        if now != self.saved && now == self.before {
+        let rested = self.last.is_none_or(|t| t.elapsed() > BETWEEN_COPIES);
+        if now != self.saved && now == self.before && rested {
             let result = library.save_copy();
+            if !matches!(result, Ok(false)) {
+                self.last = Some(Instant::now());
+            }
             *shared.copy_problem() = result.as_ref().err().map(text);
             if result.is_ok() {
                 self.saved = now;

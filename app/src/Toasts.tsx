@@ -7,7 +7,7 @@ export interface Toast {
   id: number;
   text: string;
   bad?: boolean;
-  undo?: () => void;
+  action?: { text: string; run: () => void };
 }
 
 export const papers = (n: number) => (n === 1 ? "1 paper" : `${n.toLocaleString()} papers`);
@@ -41,7 +41,7 @@ export function announce(report: Report): News[] {
     const more = report.failed.length - 1;
     out.push({
       bad: true,
-      text: `“${name}”${more ? ` and ${more} more` : ""} could not be imported. See About for the reason.`,
+      text: `“${name}”${more ? ` and ${more} more` : ""} could not be imported. See Settings for the reason.`,
     });
   }
   return out;
@@ -78,15 +78,15 @@ function Card({ toast, onClose }: { toast: Toast; onClose: (id: number) => void 
   return (
     <div className={toast.bad ? "toast bad" : "toast"}>
       <span>{toast.text}</span>
-      {toast.undo && (
+      {toast.action && (
         <button
           className="undo"
           onClick={() => {
-            toast.undo!();
+            toast.action!.run();
             onClose(toast.id);
           }}
         >
-          Undo
+          {toast.action.text}
         </button>
       )}
       <button className="close" aria-label="Dismiss" onClick={() => onClose(toast.id)}>

@@ -5,7 +5,8 @@ import "./style.css";
 
 // The browser's own menu (Back, Reload) makes no sense here, except for pasting into a box.
 window.addEventListener("contextmenu", (e) => {
-  if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+  const writing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  if (!writing) e.preventDefault();
 });
 
 createRoot(document.getElementById("root")!).render(

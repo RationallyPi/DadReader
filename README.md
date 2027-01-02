@@ -10,7 +10,12 @@ Everything stays on your computer.
 - **Folders:** open one on the left to see its papers and to search only inside it, including the folders it contains. Right-click a
   folder to rename or remove it, and right-click papers to move them. Folders exist only in the library; your
   own files are never moved.
-- **Zoom:** Ctrl or Cmd with the scroll wheel, or pinch on a trackpad. Hold the left button to drag the page around.
+- **Zoom:** Ctrl or Cmd with the scroll wheel, or pinch on a trackpad. Drag an empty spot with the left
+  button, or any spot with the right button, to move the page around.
+- **Copy text:** drag over words to select them, double-click for a word, three clicks for a paragraph. Copy with
+  Ctrl or Cmd+C, or right-click for **Copy** and **Add to notes**.
+- **Notes:** switch between Library and Notes at the bottom of the left side. Right-click a paper and choose
+  **Open in notes** to write next to it. Notes save by themselves and are kept with the library.
 - **Order of results:** pages with your words in a heading come first, then bold text. Papers that only mention
   them in their references come last.
 - **Find in this paper:** the box above an open paper (Ctrl or Cmd+F) searches only that paper. Ctrl or
@@ -20,12 +25,12 @@ Everything stays on your computer.
   files are never deleted.
 - **Refresh (↻):** finds papers whose original files were deleted, and asks before removing them. It only looks at
   file names and sizes, so it is quick.
-- **Where the library is kept:** see **About** (the ⓘ at the top right), where you can also move it, for example to iCloud Drive. Use it on
+- **Where the library is kept:** see **Settings** at the top right, where you can also move it, for example to iCloud Drive. Use it on
   one computer at a time.
 - **Update** (the arrow at the top right) installs the newest release and restarts the app.
 - **Open in Finder:** right-click a paper to see the file it came from.
 - **Watchlist folder:** PDFs put in `Documents/DadReader Watchlist` are added by themselves, also the ones that
-  arrived while the app was closed. Choose another folder under **About**.
+  arrived while the app was closed. Choose another folder under **Settings**.
 
 ## The app
 

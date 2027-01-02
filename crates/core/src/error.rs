@@ -21,6 +21,8 @@ pub enum Error {
     Home(String),
     #[error("that document is no longer in the library")]
     NoSuchDocument,
+    #[error("that note has been deleted")]
+    NoSuchNote,
     #[error("this library was made by a newer version of DadReader (format {found})")]
     NewerLibrary { found: i64 },
 }

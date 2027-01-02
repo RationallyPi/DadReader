@@ -1,9 +1,16 @@
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import * as engine from "./engine";
-import type { Doc, PageHits } from "./engine";
+import type { Doc, PageHits, Passage } from "./engine";
+import { useSelection, type Box, type Unit } from "./select";
 import { useZoom } from "./zoom";
 
 const MARGIN = 14;
+/** A press that moves less than this is a click. */
+const CLICK_PX = 4;
+const DOUBLE_CLICK_MS = 400;
+/** So close to the edge, selecting scrolls. A full-screen window has nothing beyond it. */
+const EDGE_PX = 24;
+const UNITS: Unit[] = ["letter", "word", "paragraph"];
 
 interface Props {
   doc: Doc;
@@ -17,6 +24,9 @@ interface Props {
   onActive: () => void;
   /** Given when there are two, to close this one. */
   onClose?: () => void;
+  /** A right click on a page. Passages are there if text is selected. */
+  onMenu: (page: number, passages: Passage[]) => void;
+  onError: (message: string) => void;
 }
 
 /** What was typed into the paper's own search box, and the pages it is on. */
@@ -27,7 +37,8 @@ interface Finding {
 
 const FIND_AFTER_MS = 120;
 
-export function Reader({ doc, page, query: searched, onPage, active, onActive, onClose }: Props) {
+export function Reader(props: Props) {
+  const { doc, page, query: searched, onPage, active, onActive, onClose, onMenu, onError } = props;
   const [sizes, setSizes] = useState<[number, number][]>();
   const [error, setError] = useState("");
   const [visible, setVisible] = useState(page);
@@ -104,27 +115,120 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
     setVisible(now);
   };
 
-  // Hold the left button and move to push the page around.
-  const grip = useRef({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const grab = (e: PointerEvent<HTMLDivElement>) => {
+  // The left button selects on words and moves the page elsewhere. The right button
+  // always moves it, and opens a menu if it is let go in the same place.
+  const { selected, load, at, start, extend, clear, boxesOn, passages } = useSelection(
+    sheets,
+    doc.id,
+  );
+  const [holding, setHolding] = useState<"page" | "text">();
+  const press = useRef({ x: 0, y: 0, left: 0, top: 0, right: false, moved: false });
+  const clicks = useRef({ x: 0, y: 0, at: 0, count: 0 });
+  const pointer = useRef({ x: 0, y: 0 });
+
+  const down = (e: PointerEvent<HTMLDivElement>) => {
     const pane = e.currentTarget;
     const box = pane.getBoundingClientRect();
     const onScrollbar =
       e.clientX >= box.left + pane.clientWidth || e.clientY >= box.top + pane.clientHeight;
     // Touch screens already scroll by dragging.
-    if (e.button !== 0 || e.ctrlKey || e.pointerType === "touch" || onScrollbar) return;
+    if (e.button === 1 || e.pointerType === "touch" || onScrollbar) return;
     e.preventDefault();
     pane.focus({ preventScroll: true });
     pane.setPointerCapture(e.pointerId);
-    grip.current = { x: pane.scrollLeft + e.clientX, y: pane.scrollTop + e.clientY };
-    setDragging(true);
+    const [x, y] = [e.clientX, e.clientY];
+    const right = e.button === 2 || e.ctrlKey;
+    press.current = { x, y, left: pane.scrollLeft, top: pane.scrollTop, right, moved: false };
+    pointer.current = { x, y };
+    const found = right ? undefined : at(x, y);
+    if (!found?.onWords) {
+      if (!right) clear();
+      setHolding("page");
+      return;
+    }
+    const last = clicks.current;
+    const again =
+      e.timeStamp - last.at < DOUBLE_CLICK_MS && Math.hypot(x - last.x, y - last.y) < CLICK_PX;
+    const count = again ? last.count + 1 : 0;
+    clicks.current = { x, y, at: e.timeStamp, count };
+    if (e.shiftKey && selected) extend(found.spot);
+    else start(found.spot, UNITS[count % UNITS.length]!);
+    setHolding("text");
   };
-  const drag = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    e.currentTarget.scrollLeft = grip.current.x - e.clientX;
-    e.currentTarget.scrollTop = grip.current.y - e.clientY;
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const pane = e.currentTarget;
+    const [x, y] = [e.clientX, e.clientY];
+    if (!holding) {
+      pane.classList.toggle("on-words", !!at(x, y)?.onWords);
+      return;
+    }
+    const from = press.current;
+    pointer.current = { x, y };
+    if (!from.moved && Math.hypot(x - from.x, y - from.y) < CLICK_PX) return;
+    from.moved = true;
+    if (holding === "page") {
+      pane.scrollLeft = from.left + from.x - x;
+      pane.scrollTop = from.top + from.y - y;
+    } else {
+      const found = at(x, y);
+      if (found) extend(found.spot);
+    }
   };
+  const up = () => {
+    const { right, moved } = press.current;
+    setHolding(undefined);
+    if (holding && right && !moved) {
+      const from = at(press.current.x, press.current.y)?.spot.page ?? visible;
+      passages().then(
+        (all) => onMenu(from, all),
+        (e) => onError(String(e)),
+      );
+    }
+  };
+  // Selecting near the top or bottom, or past it, scrolls along.
+  useEffect(() => {
+    if (holding !== "text") return;
+    let frame = requestAnimationFrame(function step() {
+      const pane = sheets.current!;
+      const box = pane.getBoundingClientRect();
+      const { x, y } = pointer.current;
+      const past = Math.min(0, y - box.top - EDGE_PX) + Math.max(0, y - box.bottom + EDGE_PX);
+      if (past !== 0 && press.current.moved) {
+        pane.scrollTop += Math.max(-30, Math.min(30, past / 3));
+        const found = at(x, Math.max(box.top + 1, Math.min(box.bottom - 1, y)));
+        if (found) extend(found.spot);
+      }
+      frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [holding, at, extend]);
+
+  useEffect(() => {
+    if (!active || !selected) return;
+    const writing = (e: Event) =>
+      e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    const copy = (e: Event) => {
+      if (writing(e)) return;
+      e.preventDefault();
+      passages()
+        .then((all) => engine.copyPassages(doc.id, all))
+        .catch((e) => onError(String(e)));
+    };
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") copy(e);
+      if (e.key === "Escape" && !writing(e)) clear();
+    };
+    // Lets the system's own Copy menu item work on the selection.
+    const allow = (e: Event) => !writing(e) && e.preventDefault();
+    window.addEventListener("keydown", key);
+    document.addEventListener("copy", copy);
+    document.addEventListener("beforecopy", allow);
+    return () => {
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("copy", copy);
+      document.removeEventListener("beforecopy", allow);
+    };
+  }, [active, selected, doc.id, passages, clear, onError]);
 
   const previous = matches.findLast((p) => p < visible);
   const next = matches.find((p) => p > visible);
@@ -148,9 +252,11 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
         findBox.current?.select();
         return;
       }
-      const typing = e.target instanceof HTMLInputElement;
+      const inSearch = e.target instanceof HTMLInputElement && e.target.type === "search";
+      const typing =
+        e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       // From the search box, Enter steps through matches as in a browser's find bar.
-      if (typing && e.key === "Enter") {
+      if (inSearch && e.key === "Enter") {
         const to = e.shiftKey ? previous : next;
         if (to) go(to);
         return;
@@ -197,9 +303,14 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
               ‹
             </button>
             <span role="status">
-              {position >= 0
-                ? <><span className="word">Match </span>{position + 1} of {matches.length}</>
-                : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
+              {position >= 0 ? (
+                <>
+                  <span className="word">Match </span>
+                  {position + 1} of {matches.length}
+                </>
+              ) : (
+                `${matches.length} ${matches.length === 1 ? "match" : "matches"}`
+              )}
             </span>
             <button
               title="Next match"
@@ -212,8 +323,12 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
           </span>
         )}
         <span>
-          <span className="word">Page {visible} of {doc.page_count}</span>
-          <span className="short">p. {visible}/{doc.page_count}</span>
+          <span className="word">
+            Page {visible} of {doc.page_count}
+          </span>
+          <span className="short">
+            p. {visible}/{doc.page_count}
+          </span>
         </span>
         <span className="group">
           <button aria-label="Zoom out" onClick={() => zoomBy(0.8)}>
@@ -232,7 +347,12 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
           </button>
         </span>
         {onClose && (
-          <button className="close" title="Close this side" aria-label="Close this side" onClick={onClose}>
+          <button
+            className="close"
+            title="Close this side"
+            aria-label="Close this side"
+            onClick={onClose}
+          >
             ×
           </button>
         )}
@@ -243,12 +363,13 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
         </p>
       )}
       <div
-        className={dragging ? "sheets dragging" : "sheets"}
+        className={holding ? `sheets holding-${holding}` : "sheets"}
         ref={sheets}
         onScroll={onScroll}
-        onPointerDown={grab}
-        onPointerMove={drag}
-        onLostPointerCapture={() => setDragging(false)}
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={up}
+        onLostPointerCapture={() => setHolding(undefined)}
         tabIndex={0}
       >
         {ready &&
@@ -261,6 +382,8 @@ export function Reader({ doc, page, query: searched, onPage, active, onActive, o
               typing={typing}
               ratio={`${w} / ${h}`}
               pixels={pixels}
+              selected={boxesOn(i + 1)}
+              onNear={load}
             />
           ))}
       </div>
@@ -277,10 +400,15 @@ interface SheetProps {
   ratio: string;
   /** How wide to draw it. */
   pixels: number;
+  /** Selected lines. */
+  selected?: Box[];
+  /** Called when the page is about to be seen. */
+  onNear: (page: number) => void;
 }
 
 /** One page. Draws itself only while near the visible part of the document. */
-const Sheet = memo(function Sheet({ doc, page, query, typing, ratio, pixels }: SheetProps) {
+const Sheet = memo(function Sheet(props: SheetProps) {
+  const { doc, page, query, typing, ratio, pixels, selected, onNear } = props;
   const [near, setNear] = useState(false);
   const [image, setImage] = useState("");
   const [hits, setHits] = useState<PageHits>();
@@ -295,6 +423,9 @@ const Sheet = memo(function Sheet({ doc, page, query, typing, ratio, pixels }: S
     watch.observe(box.current!);
     return () => watch.disconnect();
   }, []);
+  useEffect(() => {
+    if (near) onNear(page);
+  }, [near, page, onNear]);
 
   useEffect(() => {
     if (!near) {
@@ -336,19 +467,17 @@ const Sheet = memo(function Sheet({ doc, page, query, typing, ratio, pixels }: S
     <div className="sheet" data-page={page} ref={box} style={{ aspectRatio: ratio }}>
       {image && <img src={image} alt={`Page ${page}`} draggable={false} />}
       {error && <p className="problem">{error}</p>}
-      {image &&
-        hits?.areas.map(([left, top, right, bottom], i) => (
-          <span
-            key={i}
-            className="hit"
-            style={{
-              left: `${left * 100}%`,
-              top: `${top * 100}%`,
-              width: `${(right - left) * 100}%`,
-              height: `${(bottom - top) * 100}%`,
-            }}
-          />
-        ))}
+      {image && hits?.areas.map((area, i) => <span key={i} className="hit" style={place(area)} />)}
+      {selected?.map((area, i) => (
+        <span key={i} className="selected" style={place(area)} />
+      ))}
     </div>
   );
+});
+
+const place = ([left, top, right, bottom]: number[]) => ({
+  left: `${left! * 100}%`,
+  top: `${top! * 100}%`,
+  width: `${(right! - left!) * 100}%`,
+  height: `${(bottom! - top!) * 100}%`,
 });

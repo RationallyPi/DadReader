@@ -79,7 +79,10 @@ impl Library {
     /// Switches to the library kept in `from`.
     fn adopt(&self, from: PathBuf) -> Result<PathBuf> {
         let mut store = self.store();
-        if !store.hashes()?.is_empty() {
+        let notes: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+        if notes > 0 || !store.hashes()?.is_empty() {
             return Err(Error::Home(format!(
                 "There is already a DadReader library in {}. Choose another folder.",
                 from.display()

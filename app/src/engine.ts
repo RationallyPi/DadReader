@@ -84,6 +84,39 @@ export const pageImage = (doc: number, page: number, width: number) =>
 /** With `typing`, the last word may be unfinished. */
 export const pageHits = (doc: number, page: number, query: string, typing: boolean) =>
   invoke<PageHits>("page_hits", { doc, page, query, typing });
+export interface PageText {
+  text: string;
+  /** Left, top, right and bottom of each character, in 1/10000 of the page. */
+  areas: [number, number, number, number][];
+}
+export const pageText = (doc: number, page: number) => invoke<PageText>("page_text", { doc, page });
+/** Selected text of one page. */
+export interface Passage {
+  page: number;
+  text: string;
+}
+export const copyPassages = (doc: number, passages: Passage[]) =>
+  invoke<void>("copy_passages", { doc, passages });
+
+export interface Note {
+  id: number;
+  doc: number | null;
+  doc_name: string | null;
+  doc_pages: number | null;
+  title: string;
+  body: string;
+  changed_at: number;
+}
+export const notes = () => invoke<Note[]>("notes");
+export const createNote = () => invoke<Note>("create_note");
+/** The note about a paper. Made if there is none yet. */
+export const noteFor = (doc: number) => invoke<Note>("note_for", { doc });
+export const saveNote = (id: number, title: string, body: string) =>
+  invoke<void>("save_note", { id, title, body });
+export const deleteNote = (id: number) => invoke<void>("delete_note", { id });
+/** Adds selected text to the note about a paper. */
+export const quote = (doc: number, passages: Passage[]) => invoke<Note>("quote", { doc, passages });
+
 export const findIn = (doc: number, query: string) => invoke<number[]>("find_in", { doc, query });
 
 export const folders = () => invoke<Folder[]>("folders");

@@ -2,17 +2,29 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
-import { About } from "./About";
 import { Browse } from "./Browse";
 import * as engine from "./engine";
 import { Folders } from "./Folders";
 import { childrenOf, nameOf } from "./paths";
-import { docMenu } from "./menu";
+import { LibraryIcon, NotesIcon, PanelIcon, SettingsIcon, SplitIcon, UpdateIcon } from "./Icons";
+import { docMenu, pageMenu, popup } from "./menu";
+import { NoteEditor, NoteList, titleOf } from "./Notes";
 import { Reader } from "./Reader";
 import { Removed } from "./Removed";
 import { Results } from "./Results";
+import { Settings } from "./Settings";
 import { announce, papers, Toasts, type News, type Toast } from "./Toasts";
-import type { Doc, DocInfo, Folder, Progress, Removed as Gone, Results as Found, Stats } from "./engine";
+import type {
+  Doc,
+  DocInfo,
+  Folder,
+  Note,
+  Passage,
+  Progress,
+  Removed as Gone,
+  Results as Found,
+  Stats,
+} from "./engine";
 
 /** Wait for a pause in typing before opening a paper, so they don't flash past. */
 const OPEN_AFTER_MS = 250;
@@ -30,12 +42,27 @@ type Side = 0 | 1;
 type Readings = [Reading | undefined, Reading | undefined];
 const other = (side: Side): Side => (side === 0 ? 1 : 0);
 
+/** What the window is being used for. Switched at the bottom of the panel. */
+type Workspace = "library" | "notes";
+const WORKSPACES = [
+  { name: "library", title: "Library", Icon: LibraryIcon },
+  { name: "notes", title: "Notes", Icon: NotesIcon },
+] as const;
+
+const unsearched = (doc: DocInfo): Doc => ({
+  ...doc,
+  pages: [],
+  reference_pages: [],
+  best_page: 1,
+});
+
 interface FoundIn {
   query: string;
   folder: string;
   results: Found;
 }
 const keyOf = (f: FoundIn) => JSON.stringify([f.query, f.folder]);
+const MOD = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
 let nextToast = 1;
 
 export function App() {
@@ -57,7 +84,18 @@ export function App() {
   const [progress, setProgress] = useState<Progress & { doing?: string }>();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [about, setAbout] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [workspace, setWorkspace] = useState<Workspace>(() =>
+    localStorage.getItem("workspace") === "notes" ? "notes" : "library",
+  );
+  useEffect(() => localStorage.setItem("workspace", workspace), [workspace]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [noteQuery, setNoteQuery] = useState("");
+  /** The note being written. `edit` goes up when its text was changed from outside. */
+  const [writing, setWriting] = useState<{ id: number; edit: number }>();
+  /** The paper next to the note. */
+  const [source, setSource] = useState<Reading>();
+  const saveNote = useRef(async () => {});
   const [updating, setUpdating] = useState("");
   const [panel, setPanel] = useState(true);
   const importing = useRef(false);
@@ -84,6 +122,7 @@ export function App() {
     engine.removed().then(setRemoved, fail);
     engine.stats().then(setStats, fail);
     engine.folders().then(setFolders, fail);
+    engine.notes().then(setNotes, fail);
   }, [version, fail]);
 
   // Papers that arrive through the watched folder.
@@ -177,8 +216,14 @@ export function App() {
       a && ids.includes(a.doc.id) ? undefined : a,
       b && ids.includes(b.doc.id) ? undefined : b,
     ]);
+    setSource((old) => (old && ids.includes(old.doc.id) ? undefined : old));
     const what = docs.length === 1 ? `“${docs[0]!.name}” was` : `${papers(docs.length)} were`;
-    say([{ text: `${what} removed from the library.`, undo: () => void restore(ids).catch(fail) }]);
+    say([
+      {
+        text: `${what} removed from the library.`,
+        action: { text: "Undo", run: () => void restore(ids).catch(fail) },
+      },
+    ]);
     changed();
   };
   const restore = async (ids: number[]) => {
@@ -223,6 +268,69 @@ export function App() {
     setRefreshing(false);
   };
 
+  const openNote = (note: Note, paper?: Reading) => {
+    setWriting((old) => (old?.id === note.id ? old : { id: note.id, edit: 0 }));
+    setWorkspace("notes");
+    if (paper) return setSource(paper);
+    setSource((old) => {
+      if (note.doc === null || old?.doc.id === note.doc) return note.doc === null ? undefined : old;
+      const doc = { id: note.doc, name: note.doc_name!, folder: "", page_count: note.doc_pages! };
+      return { doc: unsearched(doc), page: 1, query: "" };
+    });
+  };
+  const loadNotes = async () => setNotes(await engine.notes());
+  const openInNotes = async (paper: Reading) => {
+    await saveNote.current();
+    const note = await engine.noteFor(paper.doc.id);
+    await loadNotes();
+    openNote(note, paper);
+  };
+  const newNote = async () => {
+    await saveNote.current();
+    const note = await engine.createNote();
+    await loadNotes();
+    setNoteQuery("");
+    openNote(note);
+  };
+  const quote = async (paper: Reading, passages: Passage[]) => {
+    await saveNote.current();
+    const note = await engine.quote(paper.doc.id, passages);
+    await loadNotes();
+    if (writing?.id === note.id) setWriting({ id: note.id, edit: writing.edit + 1 });
+    if (workspace === "notes" && writing?.id === note.id) return;
+    say([
+      {
+        text: "Added to your notes.",
+        action: { text: "Open", run: () => openNote(note, paper) },
+      },
+    ]);
+  };
+  const deleteNote = async (note: Note) => {
+    if (note.body.trim()) {
+      const sure = await ask("This can't be undone.", {
+        title: `Delete the note “${titleOf(note)}”?`,
+        okLabel: "Delete",
+        cancelLabel: "Keep",
+      });
+      if (!sure) return;
+    }
+    await saveNote.current();
+    await engine.deleteNote(note.id);
+    if (writing?.id === note.id) {
+      setWriting(undefined);
+      setSource(undefined);
+    }
+    await loadNotes();
+  };
+  const noteSaved = useCallback((id: number, title: string, body: string) => {
+    const changed_at = Date.now() / 1000;
+    setNotes((old) => {
+      const note = old.find((n) => n.id === id);
+      if (!note) return old;
+      return [{ ...note, title, body, changed_at }, ...old.filter((n) => n !== note)];
+    });
+  }, []);
+
   const add = useCallback(
     async (paths: string[]) => {
       if (importing.current || paths.length === 0) return;
@@ -249,6 +357,11 @@ export function App() {
     });
     if (chosen) await add(chosen);
   };
+  const importMenu = () =>
+    popup([
+      { text: "PDFs…", action: () => void pick(false).catch(fail) },
+      { text: "A folder of PDFs…", action: () => void pick(true).catch(fail) },
+    ]).catch(fail);
 
   useEffect(() => {
     const listening = getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -259,18 +372,25 @@ export function App() {
     return () => void listening.then((stop) => stop());
   }, [add]);
 
+  const beside = workspace === "library" ? reading : source;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f") return;
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const to = WORKSPACES[Number(e.key) - 1];
+      if (to) {
+        e.preventDefault();
+        setWorkspace(to.name);
+      }
+      if (e.key.toLowerCase() !== "f") return;
       // Without Shift, the open paper's own search takes it.
-      if (reading && !e.shiftKey) return;
+      if (beside && !e.shiftKey) return;
       e.preventDefault();
       setPanel(true);
       requestAnimationFrame(() => searchBox.current?.select());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [reading]);
+  }, [beside]);
 
   const update = async () => {
     setUpdating("Checking…");
@@ -289,11 +409,24 @@ export function App() {
     docMenu({
       docs,
       folders,
+      onNote: () => void openInNotes({ doc: unsearched(docs[0]!), page: 1, query: "" }).catch(fail),
       onMoved: changed,
       onRemove: () => void remove(docs).catch(fail),
       onError: fail,
     });
+  const menuOn = (paper: Reading) => (page: number, passages: Passage[]) => {
+    const some = passages.length > 0;
+    pageMenu({
+      doc: paper.doc.id,
+      onCopy: some ? () => void engine.copyPassages(paper.doc.id, passages).catch(fail) : undefined,
+      onQuote: some ? () => void quote(paper, passages).catch(fail) : undefined,
+      onNote: () => void openInNotes({ ...paper, page }).catch(fail),
+      onError: fail,
+    });
+  };
+  const note = notes.find((n) => n.id === writing?.id);
   const empty = stats?.documents === 0;
+  const blank = empty && folders.length === 0 && removed.length === 0;
   const pickFolder = (path: string) => {
     setShowRemoved(false);
     setFolder(path);
@@ -310,16 +443,12 @@ export function App() {
           aria-label={panel ? "Hide the list" : "Show the list"}
           title={panel ? "Hide the list" : "Show the list"}
           aria-pressed={panel}
-          disabled={empty}
           onClick={() => setPanel(!panel)}
         >
           <PanelIcon />
         </button>
-        <button onClick={() => void pick(true).catch(fail)} disabled={!!progress}>
-          Add folder
-        </button>
-        <button onClick={() => void pick(false).catch(fail)} disabled={!!progress}>
-          Add PDFs
+        <button onClick={() => void importMenu()} disabled={!!progress}>
+          Import
         </button>
         {progress && <Importing progress={progress} />}
         <span className="gap" />
@@ -328,13 +457,18 @@ export function App() {
           aria-pressed={split}
           aria-label="Split screen"
           title={split ? "Back to one paper" : "Split screen: read two papers side by side"}
-          disabled={empty}
+          disabled={empty || workspace === "notes"}
           onClick={toggleSplit}
         >
           <SplitIcon />
         </button>
-        <button className="icon" aria-label="About" title="About" onClick={() => setAbout(true)}>
-          <AboutIcon />
+        <button
+          className="icon"
+          aria-label="Settings"
+          title="Settings"
+          onClick={() => setSettings(true)}
+        >
+          <SettingsIcon />
         </button>
         <button
           className="icon"
@@ -348,16 +482,12 @@ export function App() {
         </button>
       </header>
 
-      {empty && folders.length === 0 && removed.length === 0 ? (
-        <main className="welcome">
-          <h1>Add your papers</h1>
-          <p>Choose a folder of PDFs, or drag one in. Your originals stay where they are.</p>
-        </main>
-      ) : (
-        <div className="body">
-          <Panel hidden={!panel}>
-            <div className="where">
+      <div className="body">
+        <Panel hidden={!panel}>
+          <div className="where">
+            {workspace === "library" ? (
               <input
+                key="library"
                 ref={searchBox}
                 type="search"
                 autoFocus
@@ -367,95 +497,178 @@ export function App() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-            </div>
-            <div className="list">
-              <Folders
-                folders={folders}
-                current={folder}
-                found={
-                  found && [...found.results.same_page, ...found.results.across_pages]
-                }
-                onPick={pickFolder}
-                removed={removed.length}
-                showingRemoved={showRemoved && !found}
-                onShowRemoved={() => setShowRemoved(true)}
-                refreshing={refreshing}
-                onRefresh={() => void refresh()}
-                onChanged={(path) => {
-                  pickFolder(path);
-                  changed();
-                }}
+            ) : (
+              <input
+                key="notes"
+                ref={searchBox}
+                type="search"
+                spellCheck={false}
+                placeholder="Search your notes"
+                aria-label="Search your notes"
+                value={noteQuery}
+                onChange={(e) => setNoteQuery(e.target.value)}
+              />
+            )}
+          </div>
+          <div className="list" hidden={workspace !== "library"}>
+            <Folders
+              folders={folders}
+              current={folder}
+              found={found && [...found.results.same_page, ...found.results.across_pages]}
+              onPick={pickFolder}
+              removed={removed.length}
+              showingRemoved={showRemoved && !found}
+              onShowRemoved={() => setShowRemoved(true)}
+              refreshing={refreshing}
+              onRefresh={() => void refresh()}
+              onChanged={(path) => {
+                pickFolder(path);
+                changed();
+              }}
+              onError={fail}
+            />
+            {found ? (
+              <Results
+                key={keyOf(found)}
+                query={found.query}
+                folder={found.folder}
+                results={found.results}
+                openDoc={reading?.doc.id}
+                openPage={reading?.page}
+                onOpen={(doc, page) => openPage({ doc, page, query: found.query })}
+                onMenu={menu}
+                onSearchAll={() => setFolder("")}
+              />
+            ) : showRemoved ? (
+              <Removed papers={removed} onRestore={(ids) => void restore(ids).catch(fail)} />
+            ) : !folder && loose === 0 ? null : (
+              <Browse
+                hasFolders={childrenOf(folders, folder).length > 0 && !!folder}
+                key={folder}
+                folder={folder}
+                version={version}
+                openDoc={reading?.doc.id}
+                onOpen={(doc) => openPage({ doc: unsearched(doc), page: 1, query: "" })}
+                onMenu={menu}
                 onError={fail}
               />
-              {found ? (
-                <Results
-                  key={keyOf(found)}
-                  query={found.query}
-                  folder={found.folder}
-                  results={found.results}
-                  openDoc={reading?.doc.id}
-                  openPage={reading?.page}
-                  onOpen={(doc, page) => openPage({ doc, page, query: found.query })}
-                  onMenu={menu}
-                  onSearchAll={() => setFolder("")}
-                />
-              ) : showRemoved ? (
-                <Removed papers={removed} onRestore={(ids) => void restore(ids).catch(fail)} />
-              ) : !folder && loose === 0 ? null : (
-                <Browse
-                  hasFolders={childrenOf(folders, folder).length > 0 && !!folder}
-                  key={folder}
-                  folder={folder}
-                  version={version}
-                  openDoc={reading?.doc.id}
-                  onOpen={(doc) =>
-                    openPage({
-                      doc: { ...doc, pages: [], reference_pages: [], best_page: 1 },
-                      page: 1,
-                      query: "",
-                    })
-                  }
-                  onMenu={menu}
-                  onError={fail}
-                />
-              )}
-            </div>
-          </Panel>
-          {sides.map((at) => {
-            const open = readings[at];
-            const active = at === side;
-            const close = split ? () => closeSide(at) : undefined;
-            return open ? (
+            )}
+          </div>
+          <div className="list" hidden={workspace !== "notes"}>
+            <NoteList
+              notes={notes}
+              query={noteQuery}
+              open={writing?.id}
+              onOpen={(n) => openNote(n)}
+              onNew={() => void newNote().catch(fail)}
+              onMenu={(n) =>
+                void popup([
+                  { text: "Delete note", action: () => void deleteNote(n).catch(fail) },
+                ]).catch(fail)
+              }
+            />
+          </div>
+          <div className="workspaces" role="group" aria-label="Workspaces">
+            {WORKSPACES.map(({ name, title, Icon }, i) => (
+              <button
+                key={name}
+                className="icon plain"
+                aria-pressed={workspace === name}
+                title={`${title} (${MOD}${i + 1})`}
+                onClick={() => setWorkspace(name)}
+              >
+                <Icon />
+                {title}
+              </button>
+            ))}
+          </div>
+        </Panel>
+        <div className="stack">
+          {/* Both stay laid out, so that papers keep their place while the other one is used. */}
+          <main className="workspace" inert={workspace !== "library"}>
+            {blank ? (
+              <div className="welcome">
+                <h1>Add your papers</h1>
+                <p>Import PDFs or drag them in. Your originals stay where they are.</p>
+                <button onClick={() => void importMenu()} disabled={!!progress}>
+                  Import
+                </button>
+              </div>
+            ) : (
+              sides.map((at) => {
+                const open = readings[at];
+                const active = at === side;
+                const close = split ? () => closeSide(at) : undefined;
+                return open ? (
+                  <Reader
+                    key={`${at} ${open.doc.id}`}
+                    doc={open.doc}
+                    page={open.page}
+                    query={open.query}
+                    onPage={(page) => show(at, { ...open, page })}
+                    active={active && workspace === "library"}
+                    onActive={() => setSide(at)}
+                    onClose={close}
+                    onMenu={menuOn(open)}
+                    onError={fail}
+                  />
+                ) : (
+                  <section
+                    key={`${at} empty`}
+                    className={split && active ? "reader nothing active" : "reader nothing"}
+                    onPointerDown={() => setSide(at)}
+                  >
+                    {split
+                      ? active
+                        ? "Search or choose a paper on the left to open it on this side."
+                        : "Click here to open a paper on this side."
+                      : "Choose a paper to read it here."}
+                  </section>
+                );
+              })
+            )}
+          </main>
+          <main className="workspace" inert={workspace !== "notes"}>
+            {note && source && (
               <Reader
-                key={`${at} ${open.doc.id}`}
-                doc={open.doc}
-                page={open.page}
-                query={open.query}
-                onPage={(page) => show(at, { ...open, page })}
-                active={active}
-                onActive={() => setSide(at)}
-                onClose={close}
+                key={source.doc.id}
+                doc={source.doc}
+                page={source.page}
+                query={source.query}
+                onPage={(page) => setSource({ ...source, page })}
+                active={workspace === "notes"}
+                onActive={() => {}}
+                onClose={() => setSource(undefined)}
+                onMenu={menuOn(source)}
+                onError={fail}
+              />
+            )}
+            {note && writing ? (
+              <NoteEditor
+                key={`${writing.id} ${writing.edit}`}
+                note={note}
+                atEnd={writing.edit > 0}
+                flush={saveNote}
+                onSaved={noteSaved}
+                onShowPaper={note.doc !== null && !source ? () => openNote(note) : undefined}
+                onDelete={() => void deleteNote(note).catch(fail)}
+                onError={fail}
               />
             ) : (
-              <section
-                key={`${at} empty`}
-                className={split && active ? "reader nothing active" : "reader nothing"}
-                onPointerDown={() => setSide(at)}
-              >
-                {split
-                  ? active
-                    ? "Search or choose a paper on the left to open it on this side."
-                    : "Click here to open a paper on this side."
-                  : "Choose a paper to read it here."}
+              <section className="reader nothing">
+                Choose a note, or right-click a paper in your library and choose Open in notes.
               </section>
-            );
-          })}
+            )}
+          </main>
         </div>
-      )}
-      {about && (
-        <About
+      </div>
+      {settings && (
+        <Settings
           version={version}
-          onClose={() => setAbout(false)}
+          target={folder && nameOf(folder)}
+          busy={!!progress}
+          onImport={(directory) => void pick(directory).catch(fail)}
+          onClose={() => setSettings(false)}
           onChanged={changed}
           onError={fail}
         />
@@ -503,46 +716,13 @@ function Panel({ hidden, children }: { hidden: boolean; children: React.ReactNod
   );
 }
 
-function PanelIcon() {
-  return (
-    <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" aria-hidden="true">
-      <rect x="0.75" y="0.75" width="16.5" height="12.5" rx="2.5" strokeWidth="1.5" />
-      <path d="M6.5 1v12" strokeWidth="1.5" />
-    </svg>
-  );
-}
-
-function SplitIcon() {
-  return (
-    <svg width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" aria-hidden="true">
-      <rect x="0.75" y="0.75" width="6.5" height="12.5" rx="1.5" strokeWidth="1.5" />
-      <rect x="10.75" y="0.75" width="6.5" height="12.5" rx="1.5" strokeWidth="1.5" />
-    </svg>
-  );
-}
-
-function AboutIcon() {
-  return (
-    <svg width="18" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" aria-hidden="true">
-      <circle cx="9" cy="8" r="7" strokeWidth="1.5" />
-      <path d="M9 7.3v4M9 4.6v.1" strokeWidth="1.7" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function UpdateIcon() {
-  return (
-    <svg width="18" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" aria-hidden="true">
-      <path d="M9 1.5v8.500M5.500 6.700 9 10.200l3.500-3.500M2.500 11v3h13v-3" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 function Importing({ progress }: { progress: Progress & { doing?: string } }) {
   const { done, total, doing = "Adding" } = progress;
   return (
     <span className="importing" role="status">
-      {total ? `${doing}: ${done.toLocaleString()} of ${total.toLocaleString()}` : "Looking for PDFs"}
+      {total
+        ? `${doing}: ${done.toLocaleString()} of ${total.toLocaleString()}`
+        : "Looking for PDFs"}
       <progress value={total ? done : undefined} max={total || undefined} />
     </span>
   );

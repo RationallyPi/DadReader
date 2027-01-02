@@ -80,6 +80,16 @@ jobs:
           sleep 5
           screencapture -x next-match.png
           brew install cliclick > /dev/null 2>&1 || true
+          # Select words by dragging over them, and copy them.
+          echo nothing | pbcopy
+          cliclick dd:440,420 w:200 dm:560,420 w:200 du:700,420 || true
+          sleep 1; screencapture -x selected.png
+          osascript -e 'tell application "System Events" to keystroke "c" using command down' || true
+          sleep 1; echo "copied: $(pbpaste)"
+          [ "$(pbpaste)" != nothing ] || echo "::warning::could not copy from the page"
+          # The right button moves the page, also over words.
+          swift .github/scripts/right_drag.swift 600 600 600 400 || echo "::warning::could not drag"
+          sleep 1; screencapture -x right-drag.png
           # Two papers side by side, then back to one.
           cliclick c:886,78 w:1000 c:150,330 || true
           sleep 4; screencapture -x split.png
@@ -91,6 +101,13 @@ jobs:
           screencapture -x watched.png
           cat app.log
           kill -0 $pid
+          # Right-click a result, choose Open in notes, write something and go back.
+          cliclick rc:150,330 w:1200 c:200,361 || true
+          sleep 3
+          osascript -e 'tell application "System Events" to keystroke "my own words"' || true
+          sleep 2; screencapture -x notes.png
+          osascript -e 'tell application "System Events" to keystroke "1" using command down' || true
+          sleep 1
           # Right-click a result and choose Open in Finder.
           cliclick rc:150,330 w:1200 || true
           screencapture -x menu.png
@@ -131,7 +148,7 @@ jobs:
           xattr -w com.apple.quarantine "01c1;$(printf %x "$(date +%s)");Safari;" /Applications/DadReader.app
           DADREADER_LIBRARY="$PWD/smoke" DADREADER_WATCH="$PWD/inbox" /Applications/DadReader.app/Contents/MacOS/dadreader-app > update.log 2>&1 &
           sleep 8
-          cliclick c:938,78; sleep 2; screencapture -x about.png
+          cliclick c:938,78; sleep 2; screencapture -x settings.png
           osascript -e 'tell application "System Events" to key code 53' || true
           sleep 1; cliclick c:990,78; sleep 3; screencapture -x updating.png
           sleep 15; screencapture -x updated.png
