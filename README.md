@@ -15,7 +15,8 @@ Everything stays on your computer.
 - **Copy text:** drag over words to select them, double-click for a word, three clicks for a paragraph. Copy with
   Ctrl or Cmd+C, or right-click for **Copy**, **Highlight** and **Add to note**.
 - **Marking tools** (the pencil at the top right): highlight, underline, strike out, draw and write on the page, with
-  undo and an eraser. Drag the top of the toolbar to move it. Marks are kept in the library; the PDF itself never
+  undo and an eraser. Drag the thick bar at one end to move the tools, and the two thin lines at the other end to
+  resize them. The turning arrow lays them flat or upright. Marks are kept in the library; the PDF itself never
   changes, so other programs don't show them.
 - **Notes:** the button at the far right of the top bar shows or hides your notes beside the paper. Select text,
   right-click and choose **Add to note**: it goes into the note that is open, or into a new one. A note can collect
@@ -34,7 +35,7 @@ Everything stays on your computer.
   file names and sizes, so it is quick.
 - **Where the library is kept:** see **Settings** at the top right, where you can also move it, for example to iCloud Drive. Use it on
   one computer at a time.
-- **Update** (the arrow at the top right) installs the newest release and restarts the app.
+- **Update** (the double arrow at the top right) installs the newest release and restarts the app.
 - **Open in Finder:** right-click a paper to see the file it came from.
 - **Watchlist folder:** PDFs put in `Documents/DadReader Watchlist` are added by themselves, also the ones that
   arrived while the app was closed. Choose another folder under **Settings**.

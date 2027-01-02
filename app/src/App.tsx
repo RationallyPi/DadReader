@@ -7,7 +7,15 @@ import { Edge } from "./Edge";
 import * as engine from "./engine";
 import { Folders } from "./Folders";
 import { childrenOf, nameOf } from "./paths";
-import { MarkIcon, NotesIcon, PanelIcon, SettingsIcon, SplitIcon, UpdateIcon } from "./Icons";
+import {
+  MarkIcon,
+  NotesIcon,
+  PanelIcon,
+  SearchIcon,
+  SettingsIcon,
+  SplitIcon,
+  UpdateIcon,
+} from "./Icons";
 import { docMenu, pageMenu, popup } from "./menu";
 import { forgetSteps, markWords, redo, undo, type Tool } from "./marking";
 import { NoteEditor, NoteList, saveDrafts, titleOf } from "./Notes";
@@ -576,7 +584,8 @@ export function App() {
 
       <div className="body">
         <Panel name="panel" start={360} hidden={!panel}>
-          <div className="where">
+          <div className="where everywhere">
+            <SearchIcon />
             <input
               ref={searchBox}
               type="search"
@@ -646,7 +655,6 @@ export function App() {
             sides.map((at) => {
               const open = readings[at];
               const active = at === side;
-              const close = split ? () => closeSide(at) : undefined;
               return open ? (
                 <Reader
                   key={`${at} ${open.doc.id}`}
@@ -659,7 +667,8 @@ export function App() {
                   onPage={(page) => show(at, { ...open, page })}
                   active={active}
                   onActive={() => setSide(at)}
-                  onClose={close}
+                  paired={split}
+                  onClose={() => closeSide(at)}
                   onMenu={menuOn(open)}
                   onError={fail}
                 />

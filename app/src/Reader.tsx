@@ -29,8 +29,9 @@ interface Props {
   /** With two papers open, keys go to the active one. */
   active: boolean;
   onActive: () => void;
-  /** Given when there are two, to close this one. */
-  onClose?: () => void;
+  /** Another paper is open next to this one. */
+  paired: boolean;
+  onClose: () => void;
   /** A right click on a page. Passages are there if text is selected. */
   onMenu: (page: number, passages: Piece[]) => void;
   onError: (message: string) => void;
@@ -46,7 +47,7 @@ const FIND_AFTER_MS = 120;
 
 export function Reader(props: Props) {
   const { doc, page, query: searched, onPage, active, onActive, onClose, onMenu, onError } = props;
-  const { visit, tool, color } = props;
+  const { visit, tool, color, paired } = props;
   const [sizes, setSizes] = useState<[number, number][]>();
   const [error, setError] = useState("");
   const [visible, setVisible] = useState(page);
@@ -410,7 +411,7 @@ export function Reader(props: Props) {
 
   return (
     <section
-      className={active && onClose ? "reader active" : "reader"}
+      className={active && paired ? "reader active" : "reader"}
       aria-label={doc.name}
       onPointerDownCapture={onActive}
       onFocusCapture={onActive}
@@ -485,16 +486,14 @@ export function Reader(props: Props) {
             +
           </button>
         </span>
-        {onClose && (
-          <button
-            className="close"
-            title="Close this side"
-            aria-label="Close this side"
-            onClick={onClose}
-          >
-            ×
-          </button>
-        )}
+        <button
+          className="close"
+          title="Close this paper"
+          aria-label="Close this paper"
+          onClick={onClose}
+        >
+          ×
+        </button>
       </div>
       {error && (
         <p className="notice bad" role="alert">

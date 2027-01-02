@@ -351,6 +351,27 @@ header button,
   padding: 6px 12px;
   font-size: 15px;
 }
+/* The search over all papers stands out from the ones in a paper and in the notes. */
+.everywhere {
+  position: relative;
+  padding-bottom: 8px;
+}
+.everywhere svg {
+  position: absolute;
+  top: 22px;
+  left: 25px;
+  color: var(--accent);
+  pointer-events: none;
+}
+.everywhere input {
+  padding: 8px 12px 8px 40px;
+  border: 1.5px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--card));
+  font-size: 16px;
+}
+.everywhere input::placeholder {
+  color: color-mix(in srgb, var(--accent) 45%, var(--text));
+}
 .list {
   flex: 1;
   min-height: 0;
@@ -614,6 +635,14 @@ dialog::backdrop {
 .short {
   display: none;
 }
+.toolbar .close {
+  padding: 3px 9px;
+  font-size: 21px;
+  line-height: 1;
+}
+.toolbar .close:hover {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
 @container (max-width: 540px) {
   .word {
     display: none;
@@ -628,7 +657,7 @@ dialog::backdrop {
     gap: 6px 12px;
   }
   .toolbar .title {
-    flex: 1 0 70%;
+    flex: 1 0 calc(100% - 60px);
   }
   .toolbar .close {
     order: -1;
@@ -808,25 +837,37 @@ main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Sizes are in em, so that the whole bar grows with its font size. */
 .palette {
   position: fixed;
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  width: 44px;
-  padding: 0 5px 5px;
+  gap: 0.2em;
+  padding: 0 0.5em;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 1.2em;
   background: var(--card);
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.22);
   user-select: none;
   -webkit-user-select: none;
 }
+.palette.flat {
+  flex-direction: row;
+  padding: 0.5em 0;
+}
 .palette .icon {
+  flex: none;
+  width: 3.2em;
+  height: 2.9em;
   padding: 0;
   border-color: transparent;
+  border-radius: 0.8em;
   background: none;
+}
+.palette .icon svg {
+  width: 1.8em;
+  height: 1.6em;
 }
 .palette .icon:hover:enabled {
   background: color-mix(in srgb, var(--text) 7%, transparent);
@@ -836,45 +877,89 @@ main {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .palette hr {
-  width: 100%;
-  margin: 3px 0;
-  border: none;
-  border-top: 1px solid var(--line);
+  flex: none;
+  align-self: stretch;
+  margin: 0.3em 0;
+  border: solid var(--line);
+  border-width: 1px 0 0;
+}
+.palette.flat hr {
+  margin: 0 0.3em;
+  border-width: 0 0 0 1px;
+}
+.grip,
+.resize {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.7em;
+  touch-action: none;
+}
+.flat .grip,
+.flat .resize {
+  width: 1.7em;
+  height: auto;
 }
 .grip {
-  height: 17px;
   cursor: grab;
-  touch-action: none;
 }
 .grip:active {
   cursor: grabbing;
 }
 .grip::before {
   content: "";
-  display: block;
-  width: 18px;
-  height: 4px;
-  margin: 7px auto 0;
-  border-radius: 2px;
+  width: 1.8em;
+  height: 0.4em;
+  border-radius: 0.2em;
   background: var(--line);
 }
+.flat .grip::before {
+  width: 0.4em;
+  height: 1.8em;
+}
+.resize {
+  cursor: ns-resize;
+}
+.flat .resize {
+  cursor: ew-resize;
+}
+/* Two thin lines, so that it does not look like the grip. */
+.resize::before {
+  content: "";
+  width: 1.4em;
+  height: 0.5em;
+  border: solid var(--dim);
+  border-width: 1px 0;
+}
+.flat .resize::before {
+  width: 0.5em;
+  height: 1.4em;
+  border-width: 0 1px;
+}
 .colors {
-  display: grid;
-  gap: 5px;
-  justify-items: center;
-  padding: 3px 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.3em 0;
+}
+.flat .colors {
+  flex-direction: row;
+  padding: 0 0.3em;
 }
 .colors button {
-  width: 17px;
-  height: 17px;
+  width: 1.7em;
+  height: 1.7em;
   padding: 0;
   border-width: 1.5px;
   border-radius: 50%;
 }
 .colors [aria-pressed="true"] {
   box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--accent);
+    0 0 0 0.2em var(--card),
+    0 0 0 0.4em var(--accent);
 }
 .sheet {
   container-type: inline-size;

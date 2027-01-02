@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "dadreader-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "dadreader-core",
  "serde",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "dadreader-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "dadreader-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "crossbeam-channel",

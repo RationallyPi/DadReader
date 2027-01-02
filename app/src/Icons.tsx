@@ -34,9 +34,7 @@ export const SplitIcon = () => (
 export const SettingsIcon = () => (
   <Icon d="M1.500 4h8M13.500 4h3M1.500 12h3M8.500 12h8M11.500 2a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM6.500 10a2 2 0 1 0 0 4a2 2 0 1 0 0-4z" />
 );
-export const UpdateIcon = () => (
-  <Icon d="M9 1.500V10M5.500 6.700 9 10.200l3.500-3.500M2.500 11v3h13v-3" />
-);
+export const UpdateIcon = () => <Icon d="M4.500 8 9 3.500 13.500 8M4.500 13 9 8.500l4.500 4.500" />;
 export const NotesIcon = () => (
   <Icon d="M14.500 7v6a1.500 1.500 0 0 1-1.500 1.500H4A1.500 1.500 0 0 1 2.500 13V4A1.500 1.500 0 0 1 4 2.500h5M7 10l.5-2.200 6.300-6.300 1.700 1.700-6.300 6.300z" />
 );
@@ -57,6 +55,13 @@ export const PenIcon = () => (
 export const TextIcon = () => <Icon d="M3.500 4.500V2.500h11v2M9 2.500v11M7 13.500h4" />;
 export const EraserIcon = () => (
   <Icon d="M7 14h8.500M6.500 14 2.500 10a1 1 0 0 1 0-1.400l6.100-6.100a1 1 0 0 1 1.400 0l4 4a1 1 0 0 1 0 1.400L8 14zM5.500 5.700l5.300 5.300" />
+);
+export const TurnIcon = () => (
+  <Icon d="M14.500 9.500A5.500 5.500 0 1 1 9 4h4.500M11 1.500 13.500 4 11 6.500" />
+);
+export const CloseIcon = () => <Icon d="M4.500 3.500l9 9M13.500 3.500l-9 9" />;
+export const SearchIcon = () => (
+  <Icon d="M7.500 1.500a5.500 5.500 0 1 0 0 11a5.500 5.500 0 1 0 0-11zM11.600 11.100l4 4" />
 );
 export const UndoIcon = () => <Icon d="M6.500 2.500 3 6l3.500 3.500M3 6h7.500a4 4 0 0 1 0 8H7" />;
 export const RedoIcon = () => (
